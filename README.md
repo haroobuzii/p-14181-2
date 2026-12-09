@@ -45,6 +45,7 @@
 | `010` | 글 작성 시 password도 받아 비밀번호 확인 (10강) |
 | `011` | ServiceException 추가, 글 작성 인증 실패에 적용 (11강) |
 | `012` | GlobalExceptionHandler에 ServiceException 처리 추가 (11강) |
+| `013` | ServiceException 응답 상태 코드를 resultCode에 맞춤 (11강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -898,5 +899,50 @@ username과 password가 모두 맞아야 글을 쓸 수 있습니다. 9강의 �
 |---|---|---|
 | 없는 회원 | `POST /api/v1/posts?username=nobody&password=1234` | 상태 `400`, `401-1` 존재하지 않는 회원입니다. |
 | 비밀번호 틀림 | `POST /api/v1/posts?username=user1&password=9999` | 상태 `400`, `401-2` 비밀번호가 일치하지 않습니다. |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (14개)
+
+### 커밋 013: `ServiceException` 응답 상태 코드를 `resultCode`에 맞춤 (11강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/globalExceptionHandler/GlobalExceptionHandler.java` | `@ControllerAdvice` → `@RestControllerAdvice`, `ServiceException` 핸들러가 `HttpServletResponse`로 상태 코드를 직접 설정하고 `RsData`를 바로 반환 |
+
+이제 `401-1`, `401-2` 응답의 HTTP 상태 코드도 `401`입니다. 본문의 `resultCode`와 실제 상태 코드가 일치합니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 013 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `GlobalExceptionHandler.java`**
+
+```java
+22  @RestControllerAdvice
+23  @RequiredArgsConstructor
+24  public class GlobalExceptionHandler {
+...
+92      @ExceptionHandler(ServiceException.class)
+93      public RsData<Void> handle(ServiceException ex, HttpServletResponse response) {
+94          RsData<Void> rsData = ex.getRsData();
+95
+96          response.setStatus(rsData.statusCode());
+97
+98          return rsData;
+99      }
+```
+
+- **[22]** `@RestControllerAdvice`는 `@ControllerAdvice`에 `@ResponseBody`가 더해진 것입니다. 지금까지 핸들러들은 `ResponseEntity`를 돌려줬기 때문에 `@ControllerAdvice`로도 본문이 JSON으로 나갔습니다. 하지만 **[93]** 처럼 `RsData`를 그대로 반환하려면 "반환값을 응답 본문(JSON)으로 쓰라"는 `@ResponseBody`가 필요합니다. 기존 `ResponseEntity` 핸들러들은 바꾸지 않아도 그대로 동작합니다.
+- **[93]** 핸들러 메서드 파라미터에 `HttpServletResponse`를 적으면 스프링이 현재 요청의 응답 객체를 넣어 줍니다. 이걸로 상태 코드를 직접 바꿀 수 있습니다.
+- **[96]** `RsData`의 `statusCode`는 생성자에서 `resultCode`의 앞부분(`"401-2"` → `401`)을 숫자로 바꿔 둔 값입니다. 이 값을 응답 상태로 설정하므로 `resultCode`가 무엇이든 상태 코드가 자동으로 맞춰집니다. `statusCode`는 `@JsonIgnore`라 JSON 본문에는 나가지 않습니다.
+  - 컨트롤러 메서드의 상태 코드는 `ResponseAspect`가 같은 방식(`response.setStatus(rsData.statusCode())`)으로 맞추고 있습니다. 하지만 그 AOP는 컨트롤러의 매핑 메서드(`@GetMapping` 등)에만 걸리므로, 예외 핸들러에서는 이렇게 직접 설정합니다.
+- **[98]** 본문은 예외의 `RsData` 그대로입니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 정상 | `POST /api/v1/posts?username=user1&password=1234` | 상태 `201`, `201-1` |
+| 없는 회원 | `POST /api/v1/posts?username=nobody&password=1234` | 상태 `401`, `401-1` 존재하지 않는 회원입니다. |
+| 비밀번호 틀림 | `POST /api/v1/posts?username=user1&password=9999` | 상태 `401`, `401-2` 비밀번호가 일치하지 않습니다. |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (14개)
