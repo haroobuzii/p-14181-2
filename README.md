@@ -73,6 +73,7 @@
 | `038` | 내 정보 API 테스트 추가 (40강) |
 | `039` | 내 정보 API GET /api/v1/members/me 구현 (40강) |
 | `040` | 로그인 테스트에 apiKey 쿠키 검사 추가 (48강) |
+| `041` | 로그인 성공 시 HttpServletResponse로 apiKey 쿠키 생성 (48강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -3264,3 +3265,47 @@ const response = await fetch("http://localhost:8080/api/v1/posts/1", {
 **테스트 결과**: `./gradlew test` 23개 중 1개 실패
 
 - 실패: `ApiV1MemberControllerTest > 로그인`
+
+### 커밋 041: 로그인 성공 시 `HttpServletResponse`로 apiKey 쿠키 생성 (48강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/controller/ApiV1MemberController.java` | `login` 메서드가 `HttpServletResponse`를 받아, 아이디·비밀번호 확인 후 `apiKey` 쿠키를 응답에 추가 |
+
+로그인에 성공하면 응답에 `Set-Cookie: apiKey=...` 헤더가 실려 나갑니다. 040에서 추가한 쿠키 검사를 통과시키는 커밋입니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 041 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1MemberController.java`**
+
+```java
+11  import jakarta.servlet.http.Cookie;
+12  import jakarta.servlet.http.HttpServletResponse;
+...
+77      @PostMapping("/login")
+78      @Transactional(readOnly = true)
+79      public RsData<MemberLoginResBody> login(
+80              @RequestBody @Valid MemberLoginReqBody reqBody,
+81              HttpServletResponse response
+82      ) {
+83          Member member = memberService.findByUsername(reqBody.username())
+84                  .orElseThrow(() -> new ServiceException("401-1", "존재하지 않는 아이디입니다."));
+85
+86          if (!member.getPassword().equals(reqBody.password()))
+87              throw new ServiceException("401-2", "비밀번호가 일치하지 않습니다.");
+88
+89          response.addCookie(new Cookie("apiKey", member.getApiKey()));
+90
+91          return new RsData<>(
+```
+
+- **[81]** 컨트롤러 메서드의 파라미터에 `HttpServletResponse`를 적기만 하면, 스프링 MVC가 **지금 처리 중인 요청의 응답 객체**를 넣어 줍니다. 48강에서 본 것처럼 요청마다 `HttpServletRequest`(받은 편지)와 `HttpServletResponse`(보낼 편지)가 한 쌍씩 만들어지고, 그중 "보낼 편지"를 받는 셈입니다.
+- **[83~87]** 아이디·비밀번호 확인은 그대로입니다. 실패하면 예외가 나서 [89]까지 오지 않으므로, **로그인에 성공했을 때만** 쿠키가 만들어집니다.
+- **[89]** `new Cookie("apiKey", member.getApiKey())`로 이름이 `apiKey`, 값이 회원의 apiKey인 쿠키를 만들고, `response.addCookie(...)`로 응답에 넣습니다. 서블릿 컨테이너는 이를 `Set-Cookie` 응답 헤더로 바꿔 보내고, 브라우저는 받은 쿠키를 저장했다가 이후 요청에 자동으로 붙입니다(44~45강).
+- 아직 경로(`path`)나 `HttpOnly` 같은 속성은 지정하지 않았습니다. 이 부분은 49강에서 채웁니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (23개)
