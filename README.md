@@ -76,6 +76,7 @@
 | `041` | 로그인 성공 시 HttpServletResponse로 apiKey 쿠키 생성 (48강) |
 | `042` | 쿠키 생성 코드를 Rq.setCookie로 옮김 (48강) |
 | `043` | 로그인 테스트에 쿠키 path, HttpOnly 검사 추가 (49강) |
+| `044` | Rq.setCookie에서 path=/, HttpOnly 설정 (49강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -3412,3 +3413,36 @@ const response = await fetch("http://localhost:8080/api/v1/posts/1", {
 **테스트 결과**: `./gradlew test` 23개 중 1개 실패
 
 - 실패: `ApiV1MemberControllerTest > 로그인`
+
+### 커밋 044: `Rq.setCookie`에서 `path=/`, `HttpOnly` 설정 (49강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/rq/Rq.java` | `setCookie`가 쿠키를 만든 뒤 경로를 `/`로, HttpOnly를 `true`로 설정하고 응답에 추가 |
+
+043에서 추가한 검사를 통과시킵니다. 48강에서 쿠키 생성을 `Rq.setCookie` 한곳으로 모아 두었기 때문에, 컨트롤러는 건드리지 않고 이 메서드만 고치면 됩니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 044 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Rq.java`**
+
+```java
+37      public void setCookie(String name, String value) {
+38          Cookie cookie = new Cookie(name, value);
+39          cookie.setPath("/");
+40          cookie.setHttpOnly(true);
+41
+42          resp.addCookie(cookie);
+43      }
+```
+
+- **[38]** 속성을 더 설정해야 하므로, 쿠키 객체를 바로 `addCookie`에 넘기지 않고 변수에 먼저 담습니다.
+- **[39]** `setPath("/")`: 쿠키가 적용될 경로를 사이트 루트로 정합니다. 경로를 정하지 않으면 브라우저는 쿠키를 만든 요청 주소 기준의 경로(여기서는 `/api/v1/members`)를 써서, 글 API 같은 다른 경로에는 쿠키를 보내지 않습니다.
+- **[40]** `setHttpOnly(true)`: 응답의 `Set-Cookie` 헤더에 `HttpOnly`가 붙습니다. 브라우저는 이 쿠키를 `document.cookie` 같은 자바스크립트 API에 보여 주지 않지만, 요청에는 계속 자동으로 실어 보냅니다(46강).
+- **[42]** 설정을 마친 쿠키를 응답에 넣습니다. 로그인 응답 헤더는 `Set-Cookie: apiKey=...; Path=/; HttpOnly` 모양이 됩니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (23개)
