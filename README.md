@@ -81,6 +81,7 @@
 | `046` | Authorization 헤더가 없으면 apiKey 쿠키로 인증 (51강) |
 | `047` | 쿠키 배열 null 검사를 Optional로 처리 (52강) |
 | `048` | 쿠키 값 꺼내는 로직을 Rq.getCookieValue로 분리 (52강) |
+| `049` | 헤더 값 꺼내는 로직을 Rq.getHeader로 분리 (52강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -3664,5 +3665,53 @@ const response = await fetch("http://localhost:8080/api/v1/posts/1", {
 - **[33]** `getActor`의 쿠키 갈래가 한 줄이 됐습니다. "apiKey 쿠키 값, 없으면 빈 문자열"이라고 읽힙니다.
 - **[46]** 쿠키 이름(`name`)과, 쿠키가 없을 때 돌려줄 값(`defaultValue`)을 받습니다. 지금은 `getActor`에서만 쓰므로 `private`입니다.
 - **[47~52]** 047의 코드와 같고, 고정돼 있던 `"apiKey"`가 `name`으로, `""`가 `defaultValue`로 바뀌었을 뿐입니다. 덕분에 apiKey가 아닌 다른 쿠키도 같은 메서드로 꺼낼 수 있습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (24개)
+
+### 커밋 049: 헤더 값 꺼내는 로직을 `Rq.getHeader`로 분리 (52강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/rq/Rq.java` | `getHeader(name, defaultValue)` 메서드 추가, `getActor`의 `Authorization` 헤더 읽기와 null 검사를 이 메서드로 대체 |
+
+048에서 쿠키 쪽을 정리한 것처럼 헤더 쪽도 정리합니다. 이제 `getActor`는 "헤더에서 꺼내기 / 쿠키에서 꺼내기 / 회원 찾기"만 남아 흐름이 한눈에 보입니다. 동작은 바뀌지 않습니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 049 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Rq.java`**
+
+```java
+22      public Member getActor() {
+23          String apiKey;
+24
+25          String headerAuthorization = getHeader("Authorization", "");
+26
+27          if (!headerAuthorization.isBlank()) {
+28              if (!headerAuthorization.startsWith("Bearer "))
+29                  throw new ServiceException("401-2", "Authorization 헤더가 Bearer 형식이 아닙니다.");
+30
+31              apiKey = headerAuthorization.substring("Bearer ".length()).trim();
+32          } else {
+33              apiKey = getCookieValue("apiKey", "");
+34          }
+...
+46      private String getHeader(String name, String defaultValue) {
+47          return Optional
+48                  .ofNullable(req.getHeader(name))
+49                  .filter(headerValue -> !headerValue.isBlank())
+50                  .orElse(defaultValue);
+51      }
+```
+
+- **[25]** `req.getHeader("Authorization")`는 헤더가 없으면 `null`을 돌려줬습니다. `getHeader("Authorization", "")`는 없으면 `""`를 돌려주므로 결과가 **절대 `null`이 아닙니다.**
+- **[27]** 그래서 조건이 `headerAuthorization != null && !headerAuthorization.isBlank()`에서 `!headerAuthorization.isBlank()`로 짧아졌습니다.
+- **[46~51]** `getCookieValue`와 짝을 이루는 메서드입니다.
+  - **[48]** 헤더 값을 `Optional`로 감쌉니다. 헤더가 없으면 빈 `Optional`이 됩니다.
+  - **[49]** 헤더가 있더라도 공백뿐이면 없는 것으로 칩니다(`filter`를 통과하지 못하면 빈 `Optional`).
+  - **[50]** 비어 있으면 `defaultValue`를 돌려줍니다. 즉 "없음"과 "공백만 있음"을 똑같이 기본값으로 처리하며, 이는 기존 `null`/`isBlank` 검사와 같은 결과입니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (24개)
