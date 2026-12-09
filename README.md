@@ -58,6 +58,7 @@
 | `023` | 글 수정에 인증 헤더와 작성자 권한 체크 추가 (27강) |
 | `024` | 글 삭제에 인증 헤더와 작성자 권한 체크 추가 (28강) |
 | `025` | 댓글 작성자를 헤더로 인증한 회원으로 지정 (29강) |
+| `026` | 댓글 수정·삭제에 인증 헤더와 작성자 권한 체크 추가 (30강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -1965,5 +1966,98 @@ HTTP 헤더는 일종의 해시맵입니다. `Content-Type: application/json`, `
 
 - **[3~4, 35~36]** 테스트에서 회원을 꺼내려고 `MemberService`를 주입받습니다.
 - **[150~151, 156]** `user1`의 `apiKey`를 헤더로 보냅니다. 응답 검증(201, 작성된 댓글의 `authorId`·`authorName` 등)은 그대로이며, 응답의 작성자 정보는 실제로 저장된 댓글의 작성자와 비교합니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (16개)
+
+## 30강: 댓글 수정·삭제에도 권한 체크
+
+27·28강에서 글에 한 것을 댓글에도 그대로 적용합니다. 댓글 수정과 삭제 모두 헤더로 인증한 뒤, 요청한 회원이 그 **댓글의 작성자**인지 확인하고 아니면 `403`으로 막습니다. 이로써 글/댓글의 작성·수정·삭제 6개 API가 모두 인증 정보를 요구하게 됩니다. 커밋 하나(026)입니다.
+
+### 커밋 026: 댓글 수정·삭제에 인증 헤더와 작성자 권한 체크 추가 (30강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/post/postComment/controller/ApiV1PostCommentController.java` | `delete`, `modify`가 `Authorization` 헤더로 회원을 찾고, 댓글 작성자가 아니면 `403-1`을 던짐 |
+| `src/test/java/com/back/domain/post/postComment/controller/ApiV1PostCommentControllerTest.java` | 댓글 삭제 `t3`, 댓글 수정 `t4`가 1번 댓글 작성자의 `apiKey`를 헤더로 보냄 |
+
+27·28강에서 글에 넣은 인증·인가를 댓글 수정·삭제에도 넣습니다. 비교 대상이 글 작성자가 아니라 **댓글 작성자**라는 점만 다릅니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 026 커밋(원본 태그 030) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1PostCommentController.java`**
+
+```java
+57      @DeleteMapping("/{id}")
+58      @Transactional
+59      @Operation(summary = "삭제")
+60      public RsData<Void> delete(
+61              @PathVariable int postId,
+62              @PathVariable int id,
+63              @NotBlank @Size(min = 30, max = 50) @RequestHeader("Authorization") String authorization
+64      ) {
+65          String apiKey = authorization.replace("Bearer ", "");
+66          Member actor = memberService.findByApiKey(apiKey).orElseThrow(() -> new ServiceException("401-1", "존재하지 않는 apiKey 입니다."));
+67  
+68          Post post = postService.findById(postId).get();
+69          PostComment postComment = post.findCommentById(id).get();
+70  
+71          if (!actor.equals(postComment.getAuthor()))
+72              throw new ServiceException("403-1", "댓글 삭제 권한이 없습니다.");
+...
+90      @PutMapping("/{id}")
+91      @Transactional
+92      @Operation(summary = "수정")
+93      public RsData<Void> modify(
+94              @PathVariable int postId,
+95              @PathVariable int id,
+96              @RequestBody @Valid PostCommentModifyReqBody reqBody,
+97              @NotBlank @Size(min = 30, max = 50) @RequestHeader("Authorization") String authorization
+98      ) {
+99          String apiKey = authorization.replace("Bearer ", "");
+100         Member actor = memberService.findByApiKey(apiKey).orElseThrow(() -> new ServiceException("401-1", "존재하지 않는 apiKey 입니다."));
+101 
+102         Post post = postService.findById(postId).get();
+103         PostComment postComment = post.findCommentById(id).get();
+104 
+105         if (!actor.equals(postComment.getAuthor()))
+106             throw new ServiceException("403-1", "댓글 수정 권한이 없습니다.");
+```
+
+- **[63, 65~66]**, **[97, 99~100]** 인증: 두 메서드 모두 `Authorization` 헤더를 받아 요청한 회원을 찾습니다. 글 쪽과 같은 코드입니다.
+- **[68~69]**, **[102~103]** 글을 찾고, 그 글의 댓글 중에서 `id`에 해당하는 댓글을 찾는 부분은 원래 있던 코드입니다.
+- **[71~72]**, **[105~106]** 인가: 요청한 회원과 **댓글 작성자**(`postComment.getAuthor()`)를 `equals()`로 비교합니다(27강에서 본 `BaseEntity.equals()`, 타입과 `id`로 비교). 다르면 각각 `403-1 댓글 삭제 권한이 없습니다.`, `403-1 댓글 수정 권한이 없습니다.`를 던집니다. 글 작성자라도 남의 댓글은 고치거나 지울 수 없습니다.
+
+**② `ApiV1PostCommentControllerTest.java`**
+
+```java
+100     @Test
+101     @DisplayName("댓글 삭제")
+102     void t3() throws Exception {
+103         int postId = 1;
+104         int id = 1;
+105 
+106         Post post = postService.findById(postId).get();
+107         PostComment postComment = post.findCommentById(id).get();
+108         Member actor = postComment.getAuthor();
+109         String actorApiKey = actor.getApiKey();
+110 
+111         ResultActions resultActions = mvc
+112                 .perform(
+113                         delete("/api/v1/posts/%d/comments/%d".formatted(postId, id))
+114                                 .header("Authorization", "Bearer " + actorApiKey)
+```
+
+- **[106~109]** 1번 글의 1번 댓글을 꺼내 **그 댓글의 작성자** `apiKey`를 준비합니다.
+- **[114]** 그 `apiKey`를 헤더로 보냅니다. 댓글 수정 테스트 `t4`(132~140줄)도 같은 방식으로 바뀌었고, 두 테스트의 기대 결과(`200`, `200-1`)는 그대로입니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 댓글 작성자가 삭제/수정 | `DELETE`/`PUT /api/v1/posts/1/comments/1` + 댓글 작성자의 apiKey | `200`, `200-1` |
+| 다른 회원이 삭제 | 다른 회원의 apiKey | `403`, `403-1 댓글 삭제 권한이 없습니다.` |
+| 다른 회원이 수정 | 다른 회원의 apiKey | `403`, `403-1 댓글 수정 권한이 없습니다.` |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (16개)
