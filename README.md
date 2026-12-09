@@ -74,6 +74,7 @@
 | `039` | 내 정보 API GET /api/v1/members/me 구현 (40강) |
 | `040` | 로그인 테스트에 apiKey 쿠키 검사 추가 (48강) |
 | `041` | 로그인 성공 시 HttpServletResponse로 apiKey 쿠키 생성 (48강) |
+| `042` | 쿠키 생성 코드를 Rq.setCookie로 옮김 (48강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -3307,5 +3308,63 @@ const response = await fetch("http://localhost:8080/api/v1/posts/1", {
 - **[83~87]** 아이디·비밀번호 확인은 그대로입니다. 실패하면 예외가 나서 [89]까지 오지 않으므로, **로그인에 성공했을 때만** 쿠키가 만들어집니다.
 - **[89]** `new Cookie("apiKey", member.getApiKey())`로 이름이 `apiKey`, 값이 회원의 apiKey인 쿠키를 만들고, `response.addCookie(...)`로 응답에 넣습니다. 서블릿 컨테이너는 이를 `Set-Cookie` 응답 헤더로 바꿔 보내고, 브라우저는 받은 쿠키를 저장했다가 이후 요청에 자동으로 붙입니다(44~45강).
 - 아직 경로(`path`)나 `HttpOnly` 같은 속성은 지정하지 않았습니다. 이 부분은 49강에서 채웁니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (23개)
+
+### 커밋 042: 쿠키 생성 코드를 `Rq.setCookie`로 옮김 (48강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/rq/Rq.java` | `HttpServletResponse` 필드와 `setCookie(name, value)` 메서드 추가 |
+| `src/main/java/com/back/domain/member/member/controller/ApiV1MemberController.java` | `login`에서 `HttpServletResponse` 파라미터를 빼고 `rq.setCookie(...)` 호출로 바꿈 |
+
+동작은 041과 같은 리팩토링입니다. 쿠키를 만드는 일은 로그인뿐 아니라 앞으로 다른 컨트롤러에서도 필요할 수 있으므로, 컨트롤러마다 `HttpServletResponse`를 받아 쿠키를 만드는 보일러플레이트 대신 `Rq`에 모아 둡니다. 31·34강에서 컨트롤러 공통 코드를 `Rq`로 모은 것과 같은 이유입니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 042 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Rq.java`**
+
+```java
+ 6  import jakarta.servlet.http.Cookie;
+ 7  import jakarta.servlet.http.HttpServletRequest;
+ 8  import jakarta.servlet.http.HttpServletResponse;
+...
+12  @Component
+13  @RequiredArgsConstructor
+14  public class Rq {
+15      private final MemberService memberService;
+16      private final HttpServletRequest req;
+17      private final HttpServletResponse resp;
+...
+37      public void setCookie(String name, String value) {
+38          resp.addCookie(
+39                  new Cookie(name, value)
+40          );
+41      }
+42  }
+```
+
+- **[17]** `HttpServletRequest req`(16)와 나란히 `HttpServletResponse resp`를 주입받습니다. `Rq`는 `@Component`라서 애플리케이션 전체에 하나뿐인 객체인데, 35강에서 본 것처럼 이런 필드에는 **프록시**가 들어갑니다. 프록시는 호출될 때마다 **그 순간 처리 중인 요청의** 실제 응답 객체로 연결해 주므로, 여러 요청이 동시에 와도 각자 자기 응답에 쿠키가 들어갑니다.
+- **[37~41]** `setCookie`는 041에서 컨트롤러에 있던 `addCookie(new Cookie(...))`를 그대로 옮긴 것입니다. 이름과 값만 받으므로 apiKey 말고 다른 쿠키에도 쓸 수 있습니다.
+
+**② `ApiV1MemberController.java`**
+
+```java
+26      private final Rq rq;
+...
+79      public RsData<MemberLoginResBody> login(
+80              @RequestBody @Valid MemberLoginReqBody reqBody
+81      ) {
+...
+88          rq.setCookie("apiKey", member.getApiKey());
+```
+
+- **[79~81]** `HttpServletResponse` 파라미터가 빠져 041 이전 모양으로 돌아갔습니다.
+- **[88]** 이미 주입받고 있던 `rq`(26)를 통해 쿠키를 만듭니다. 컨트롤러는 "apiKey 쿠키를 설정한다"는 의도만 드러내고, 서블릿 API를 어떻게 쓰는지는 `Rq`가 감춥니다.
+- 이 커밋에서 `Cookie`, `HttpServletResponse` import(11~12줄)는 지우지 않아 쓰이지 않은 채 남아 있습니다. 동작에는 영향이 없습니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (23개)
