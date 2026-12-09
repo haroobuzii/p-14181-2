@@ -59,6 +59,7 @@
 | `024` | 글 삭제에 인증 헤더와 작성자 권한 체크 추가 (28강) |
 | `025` | 댓글 작성자를 헤더로 인증한 회원으로 지정 (29강) |
 | `026` | 댓글 수정·삭제에 인증 헤더와 작성자 권한 체크 추가 (30강) |
+| `027` | @RequestScope 빈 Rq 추가, 글 컨트롤러에 주입해 출력 (31강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -2059,5 +2060,102 @@ HTTP 헤더는 일종의 해시맵입니다. `Content-Type: application/json`, `
 | 댓글 작성자가 삭제/수정 | `DELETE`/`PUT /api/v1/posts/1/comments/1` + 댓글 작성자의 apiKey | `200`, `200-1` |
 | 다른 회원이 삭제 | 다른 회원의 apiKey | `403`, `403-1 댓글 삭제 권한이 없습니다.` |
 | 다른 회원이 수정 | 다른 회원의 apiKey | `403`, `403-1 댓글 수정 권한이 없습니다.` |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (16개)
+
+## 31강: 컨트롤러 공통 기능을 모을 `Rq`를 `@RequestScope` 빈으로
+
+30강까지 오면서 글/댓글 컨트롤러의 작성·수정·삭제 6개 메서드에 똑같은 코드가 반복됐습니다.
+
+```java
+@RequestHeader("Authorization") String authorization
+...
+String apiKey = authorization.replace("Bearer ", "");
+Member actor = memberService.findByApiKey(apiKey).orElseThrow(...);
+```
+
+이런 "여러 컨트롤러가 공유하는 중복 기능"을 한곳에 모으려고 `Rq`(Request의 줄임) 클래스를 만듭니다. 31강에서는 틀만 만들고 실제 내용은 33강에서 채웁니다.
+
+`Rq`가 다룰 것은 "지금 이 요청을 보낸 사람" 같은 **요청마다 다른 정보**입니다. 그래서 `Rq`에 `@RequestScope`를 붙입니다. 빈 **스코프**는 스프링이 그 빈 객체를 얼마나 오래, 몇 개 만들어 쓰는지를 정하는 것입니다.
+
+| 스코프 | 인스턴스가 만들어지는 단위 |
+|---|---|
+| Singleton (기본값) | 애플리케이션 전체에 하나. 수명이 가장 깁니다. 지금까지 만든 컨트롤러·서비스가 모두 이것입니다 |
+| Application | `ServletContext` 범위에 하나 |
+| Session | HTTP 세션마다 하나 |
+| **Request** | **HTTP 요청마다 하나**. 요청이 시작될 때 생기고 요청이 끝나면 사라집니다 |
+| Prototype | 빈을 달라고 할 때마다 새로 하나. 수명이 가장 짧습니다 |
+
+RequestScope 빈과 싱글톤 빈을 비교하면 다음과 같습니다.
+
+| 구분 | RequestScope 빈 | Singleton 빈 |
+|---|---|---|
+| 생성 시점 | HTTP 요청마다 새로 생성 | 애플리케이션 시작 시 한 번 |
+| 생명주기 | 요청 시작 → 생성, 요청 종료 → 소멸 | 앱 시작 → 생성, 앱 종료 → 소멸 |
+| 상태 관리 | 요청별로 독립적인 상태 | 모든 요청이 공유하는 상태 |
+| 사용 사례 | 사용자별 데이터, 요청별 컨텍스트 | 설정 정보, 공통 유틸리티 |
+| 스레드 안전성 | 요청별로 따로라 안전 | 동시 접근 시 주의 필요 |
+| 성능 | 요청마다 객체 생성 비용 | 생성 비용 없음 |
+
+요청마다 따로 생기므로, 예를 들어 "현재 로그인한 회원" 같은 값을 필드에 담아도 다른 사람의 요청과 섞이지 않습니다. 커밋 하나(027)에서 `Rq`를 만들고, 컨트롤러에 주입해 싱글톤 빈과 무엇이 다른지 출력해 봅니다.
+
+### 커밋 027: `@RequestScope` 빈 `Rq` 추가, 글 컨트롤러에 주입해 출력해 보기 (31강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/rq/Rq.java` | 새 파일. `@Component` + `@RequestScope` 빈, 아직 `null`만 돌려주는 `getActor()` |
+| `src/main/java/com/back/domain/post/post/controller/ApiV1PostController.java` | `Rq`를 주입받고, 다건 조회 `getItems`에서 `memberService`와 `rq`를 콘솔에 출력 |
+
+컨트롤러 공통 기능을 모을 `Rq`의 틀만 만들고, 싱글톤 빈(`MemberService`)과 요청 스코프 빈(`Rq`)이 어떻게 다른지 출력으로 확인하는 실험 코드를 넣습니다. 출력 코드는 다음 커밋(028)에서 지웁니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 027 커밋(원본 태그 031) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Rq.java`**
+
+```java
+1   package com.back.global.rq;
+2   
+3   import com.back.domain.member.member.entity.Member;
+4   import org.springframework.stereotype.Component;
+5   import org.springframework.web.context.annotation.RequestScope;
+6   
+7   @Component
+8   @RequestScope
+9   public class Rq {
+10      public Member getActor() {
+11          return null;
+12      }
+13  }
+```
+
+- **[1]** 특정 도메인(글, 회원)에 속하지 않고 여러 컨트롤러가 함께 쓸 것이라 `global` 아래 `rq` 패키지에 둡니다.
+- **[7]** `@Component`: 스프링이 이 클래스를 빈으로 등록합니다. 그래서 컨트롤러가 생성자로 주입받을 수 있습니다.
+- **[8]** `@RequestScope`: 이 빈의 스코프를 **요청(request)** 으로 정합니다. 기본값인 싱글톤과 달리, HTTP 요청이 들어올 때마다 새 `Rq` 객체가 만들어지고 요청이 끝나면 버려집니다.
+- **[10~12]** 앞으로 "현재 요청을 보낸 회원"을 돌려줄 `getActor()`입니다. 지금은 틀만 있어서 `null`을 돌려주며, 아직 아무 곳에서도 호출하지 않습니다. 33강에서 내용을 채웁니다.
+
+**② `ApiV1PostController.java`**
+
+```java
+28  public class ApiV1PostController {
+29      private final PostService postService;
+30      private final MemberService memberService;
+31      private final Rq rq;
+32  
+33      @GetMapping
+34      @Transactional(readOnly = true)
+35      @Operation(summary = "다건 조회")
+36      public List<PostDto> getItems() {
+37          List<Post> items = postService.findAll();
+38  
+39          System.out.println("memberService : " + memberService);
+40          System.out.println("rq1 : " + rq);
+```
+
+- **[31]** 다른 의존성처럼 `final` 필드로 선언해 `@RequiredArgsConstructor`가 만든 생성자로 주입받습니다. 컨트롤러는 싱글톤이라 앱 시작 시 한 번 만들어지는데, 그때는 요청이 없으므로 진짜 `Rq`가 아직 없습니다. 그런데도 주입이 되는 이유(프록시)는 32강에서 설명합니다.
+- **[39~40]** 실험용 출력입니다. 문자열에 객체를 이어 붙이면 그 객체의 `toString()` 결과(기본은 `클래스이름@해시값`)가 찍힙니다. `GET /api/v1/posts`를 여러 번 보내 보면 싱글톤인 `memberService`는 매번 같은 값이 찍히지만, `rq`는 요청마다 다른 `Rq` 객체를 가리키므로 해시값이 바뀝니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (16개)
