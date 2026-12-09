@@ -36,6 +36,7 @@
 | `001` | 인텔리제이로 만든 빈 프로젝트 (1강) |
 | `002` | 기반 프로젝트(p-14172-2 `068`) 코드 가져오기 (2강) |
 | `003` | Member 엔티티·리포지터리·서비스 추가, 샘플 회원 5명 생성 (4강) |
+| `004` | 글과 댓글에 작성자 추가, API 작성자는 임시로 user1 (5강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -192,5 +193,156 @@ REST API 강의(p-14172-2)의 68강 결과 코드를 그대로 가져옵니다. 
   - `this.work1()`이 아니라 `self.work1()`로 부르는 것은 기존 코드와 같은 이유입니다. 스프링이 만든 프록시를 거쳐야 `@Transactional`이 적용됩니다.
 - **[34]** 이미 회원이 있으면(개발 DB를 다시 띄운 경우) 다시 넣지 않습니다.
 - **[36~40]** 샘플 회원 5명입니다. 비밀번호는 모두 `1234`입니다. `system` 회원의 용도는 코드 주석대로 뒤에서 설명합니다. 회원 `id`는 넣은 순서대로 `system`=1, `admin`=2, `user1`=3, `user2`=4, `user3`=5가 됩니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (14개)
+
+## 5강: 글과 댓글에 작성자 연결
+
+4강에서 회원을 만들었으니 이제 글과 댓글이 "누가 썼는지"를 갖도록 합니다. `Post`와 `PostComment`에 작성자(`Member author`)를 추가하고, 글·댓글을 만드는 모든 경로(엔티티 생성자, 서비스, 샘플 데이터, 컨트롤러)가 작성자를 받도록 바꿉니다.
+
+샘플 데이터는 user1~user3에게 적당히 나눠 주고, API로 글·댓글을 쓸 때는 아직 요청자가 누구인지 알 방법이 없으므로 **일단 작성자를 user1로 고정**합니다. 요청자를 알아내는 방법은 9강부터 단계적으로 다룹니다.
+
+### 커밋 004: 글과 댓글에 작성자(`author`) 추가, API 작성자는 임시로 user1 (5강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/repository/MemberRepository.java` | `findByUsername` 추가 |
+| `src/main/java/com/back/domain/member/member/service/MemberService.java` | `findByUsername` 추가 |
+| `src/main/java/com/back/domain/post/post/entity/Post.java` | `author` 필드 추가, 생성자와 `addComment`가 작성자를 받음 |
+| `src/main/java/com/back/domain/post/postComment/entity/PostComment.java` | `author` 필드 추가, 생성자가 작성자를 받음 |
+| `src/main/java/com/back/domain/post/post/service/PostService.java` | `write`, `writeComment`가 작성자를 받음 |
+| `src/main/java/com/back/domain/post/post/controller/ApiV1PostController.java` | 글 작성 시 작성자를 user1로 지정 |
+| `src/main/java/com/back/domain/post/postComment/controller/ApiV1PostCommentController.java` | 댓글 작성 시 작성자를 user1로 지정 |
+| `src/main/java/com/back/global/initData/BaseInitData.java` | 샘플 글·댓글에 user1~user3을 작성자로 지정 |
+
+이제 모든 글과 댓글에 작성자가 있습니다. 응답 JSON(DTO)은 아직 그대로라 작성자 정보는 나가지 않습니다. 그건 6강에서 합니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 004 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `MemberRepository.java`, `MemberService.java`**
+
+```java
+// MemberRepository.java
+ 8  public interface MemberRepository extends JpaRepository<Member, Integer> {
+ 9      Optional<Member> findByUsername(String username);
+10  }
+```
+
+```java
+// MemberService.java
+25      public Optional<Member> findByUsername(String username) {
+26          return memberRepository.findByUsername(username);
+27      }
+```
+
+- **[9]** 스프링 데이터 JPA의 **쿼리 메서드**입니다. 메서드 이름 `findBy` + `Username`을 해석해서 `username = ?` 조건으로 조회하는 쿼리를 자동으로 만들어 줍니다. 구현 코드를 쓸 필요가 없습니다.
+  - 결과가 없을 수도 있으므로 `Optional<Member>`로 받습니다. 호출하는 쪽이 "없는 경우"를 직접 처리하게 됩니다.
+- **[25~27]** (`MemberService`) 리포지터리 메서드를 그대로 감싸 줍니다. 컨트롤러와 샘플 데이터는 서비스만 통해서 회원을 찾습니다.
+
+**② `Post.java`**
+
+```java
+22  public class Post extends BaseEntity {
+23      @ManyToOne
+24      private Member author;
+25      private String title;
+26      private String content;
+...
+31      public Post(Member author, String title, String content) {
+32          this.author = author;
+33          this.title = title;
+34          this.content = content;
+35      }
+...
+42      public PostComment addComment(Member author, String content) {
+43          PostComment postComment = new PostComment(author, this, content);
+44          comments.add(postComment);
+45
+46          return postComment;
+47      }
+```
+
+- **[23~24]** `@ManyToOne`: "글 여러 개 → 회원 하나" 관계입니다. 한 회원이 글을 여러 개 쓸 수 있기 때문입니다. DB의 `post` 테이블에는 `author_id` 외래 키 컬럼이 생기고, 자바 쪽에서는 `post.getAuthor()`로 `Member` 객체를 바로 꺼낼 수 있습니다.
+  - 강의 노트에는 작성자 연관관계를 처음부터 `@ManyToOne(fetch = LAZY)`로 선언한다고 적혀 있지만, 이 태그의 코드는 `fetch` 옵션 없는 `@ManyToOne`(기본값 즉시 로딩)입니다. 코드는 원본 그대로 두었습니다.
+- **[31~35]** 글을 만들 때 작성자를 반드시 받도록 생성자를 바꿨습니다. 작성자 없는 글은 만들 수 없게 됩니다.
+- **[42~43]** 댓글을 다는 사람이 글 작성자와 다를 수 있으므로 `addComment`도 댓글 작성자를 따로 받습니다.
+
+**③ `PostComment.java`**
+
+```java
+16  public class PostComment extends BaseEntity {
+17      @ManyToOne
+18      private Member author;
+19      @ManyToOne(fetch = LAZY)
+20      private Post post;
+21      private String content;
+22
+23      public PostComment(Member author, Post post, String content) {
+24          this.author = author;
+```
+
+- **[17~18]** 댓글도 글과 같은 방식으로 작성자를 가집니다. `post_comment` 테이블에 `author_id`가 생깁니다.
+- **[23~24]** 생성자가 작성자를 받습니다.
+
+**④ `PostService.java`**
+
+```java
+22      public Post write(Member author, String title, String content) {
+23          Post post = new Post(author, title, content);
+...
+40      public PostComment writeComment(Member author, Post post, String content) {
+41          return post.addComment(author, content);
+42      }
+```
+
+- **[22, 40]** 서비스 메서드도 작성자를 받아 엔티티에 넘깁니다. 서비스는 "누가" 쓰는지 스스로 정하지 않고, 호출하는 쪽(컨트롤러, 샘플 데이터)이 정해서 넘겨 줍니다.
+
+**⑤ `ApiV1PostController.java`, `ApiV1PostCommentController.java`**
+
+```java
+// ApiV1PostController.java
+26      private final MemberService memberService;
+...
+82          Member actor = memberService.findByUsername("user1").get(); // 임시로 작성자를 user1로 지정
+83          Post post = postService.write(actor, reqBody.title, reqBody.content);
+```
+
+```java
+// ApiV1PostCommentController.java
+27      private final MemberService memberService;
+...
+116          Member actor = memberService.findByUsername("user1").get(); // 임시로 작성자를 user1로 지정
+117          Post post = postService.findById(postId).get();
+118
+119          PostComment postComment = postService.writeComment(actor, post, reqBody.content);
+```
+
+- **[26, 27]** 두 컨트롤러 모두 회원을 찾기 위해 `MemberService`를 주입받습니다.
+- **[82, 116]** `actor`는 "지금 이 요청을 보낸 사람"을 뜻하는 이름입니다. 아직 요청자를 알아낼 방법이 없어서 주석대로 **무조건 user1**로 정합니다. 누가 요청하든 user1이 쓴 것으로 저장됩니다. 이 임시 코드를 9강부터 고쳐 나갑니다.
+
+**⑥ `BaseInitData.java`**
+
+```java
+48          Member memberUser1 = memberService.findByUsername("user1").get();
+49          Member memberUser2 = memberService.findByUsername("user2").get();
+50          Member memberUser3 = memberService.findByUsername("user3").get();
+51
+52          Post post1 = postService.write(memberUser1, "제목 1", "내용 1");
+53          Post post2 = postService.write(memberUser1, "제목 2", "내용 2");
+54          Post post3 = postService.write(memberUser2, "제목 3", "내용 3");
+55
+56          post1.addComment(memberUser1, "댓글 1-1");
+57          post1.addComment(memberUser1, "댓글 1-2");
+58          post1.addComment(memberUser2, "댓글 1-3");
+59          post2.addComment(memberUser3, "댓글 2-1");
+60          post2.addComment(memberUser3, "댓글 2-2");
+```
+
+- **[48~50]** 4강의 `work1`이 먼저 실행되어 회원이 이미 있으므로 여기서 찾을 수 있습니다.
+- **[52~60]** 샘플 글·댓글의 작성자를 골고루 나눴습니다. 글 1·2는 user1, 글 3은 user2가 썼고, 댓글은 user1·user2·user3이 나눠 씁니다. 강의 노트의 "샘플 데이터 생성 시 글과 댓글에 작성자를 적절히 지정"에 해당합니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (14개)
