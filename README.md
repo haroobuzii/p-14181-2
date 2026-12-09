@@ -71,6 +71,7 @@
 | `036` | 남의 댓글 수정 테스트 추가 (39강) |
 | `037` | 남의 댓글 삭제 테스트 추가 (39강) |
 | `038` | 내 정보 API 테스트 추가 (40강) |
+| `039` | 내 정보 API GET /api/v1/members/me 구현 (40강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -3020,3 +3021,52 @@ RequestScope 빈과 싱글톤 빈을 비교하면 다음과 같습니다.
 **테스트 결과**: `./gradlew test` 23개 중 1개 실패
 
 - 실패: `ApiV1MemberControllerTest > 내 정보`
+
+### 커밋 039: 내 정보 API `GET /api/v1/members/me` 구현 (40강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/controller/ApiV1MemberController.java` | `Rq` 주입, `me` 메서드 추가, `web.bind.annotation` import를 `*`로 합침 |
+
+038에서 쓴 테스트를 통과시키는 구현입니다. 로그인한 사람(`actor`)을 `Rq`로 알아내 그대로 `MemberDto`로 돌려줍니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 039 커밋(원본 태그 040-2) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1MemberController.java`**
+
+```java
+16  import org.springframework.web.bind.annotation.*;
+...
+18  @RestController
+19  @RequestMapping("/api/v1/members")
+20  @RequiredArgsConstructor
+21  @Tag(name = "ApiV1MemberController", description = "API 회원 컨트롤러")
+22  public class ApiV1MemberController {
+23      private final MemberService memberService;
+24      private final Rq rq;
+...
+97      @GetMapping("/me")
+98      @Transactional(readOnly = true)
+99      public RsData<MemberDto> me() {
+100         Member actor = rq.getActor();
+101
+102         return new RsData<>(
+103                 "200-1",
+104                 "%s님의 정보입니다.".formatted(actor.getName()),
+105                 new MemberDto(actor)
+106         );
+107     }
+```
+
+- **[16]** `GetMapping`이 새로 필요해서, 하나씩 쓰던 `PostMapping`, `RequestBody`, `RequestMapping`, `RestController` import를 `*` 하나로 합쳤습니다.
+- **[24]** 글 컨트롤러에서 쓰던 `Rq`를 회원 컨트롤러에도 주입합니다. `final` 필드라 `@RequiredArgsConstructor`가 만든 생성자로 들어옵니다.
+- **[97]** 클래스의 `/api/v1/members`와 합쳐 `GET /api/v1/members/me`가 됩니다.
+- **[98]** 조회만 하므로 `readOnly = true` 트랜잭션입니다.
+- **[100]** 이 한 줄에 인증이 모두 들어 있습니다. 헤더가 없으면 `401-1`, 형식이 틀리면 `401-2`, 키가 틀리면 `401-3` 예외가 나고, 통과하면 로그인한 회원이 돌아옵니다. 그래서 "로그인 안 했을 때 401"을 위해 따로 코드를 쓸 필요가 없습니다.
+- **[105]** `MemberDto`에는 `id`, `createDate`, `modifyDate`, `name`만 있습니다. 비밀번호나 `apiKey`는 응답에 나가지 않습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (23개)
