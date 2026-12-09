@@ -80,6 +80,7 @@
 | `045` | apiKey 쿠키로 내 정보 조회하는 테스트 추가 (51강) |
 | `046` | Authorization 헤더가 없으면 apiKey 쿠키로 인증 (51강) |
 | `047` | 쿠키 배열 null 검사를 Optional로 처리 (52강) |
+| `048` | 쿠키 값 꺼내는 로직을 Rq.getCookieValue로 분리 (52강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -3626,5 +3627,42 @@ const response = await fetch("http://localhost:8080/api/v1/posts/1", {
 - **[33]** `Optional.ofNullable(x)`는 `x`가 `null`일 수도 있는 값을 감싸는 상자입니다. `.orElse(new Cookie[0])`는 "값이 `null`이면 길이 0인 쿠키 배열을 대신 써라"입니다. 쿠키가 없을 때도 빈 배열로 스트림을 만들 수 있으므로, 046의 `== null ? "" : ...` 분기가 사라집니다. 빈 배열이면 스트림에 아무것도 없어 결국 [38]의 `""`가 됩니다.
 - **[36]** 새로 추가된 조건입니다. 이름이 `apiKey`여도 **값이 비어 있는 쿠키는 건너뜁니다.** 비어 있는 값을 apiKey로 골라 버리는 일을 막고, 같은 이름의 다른 쿠키가 있다면 값이 있는 쪽을 고르게 됩니다.
 - 그 밖의 흐름(이름으로 거르기 → 값 꺼내기 → 첫 번째 → 없으면 `""`)은 046과 같습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (24개)
+
+### 커밋 048: 쿠키 값 꺼내는 로직을 `Rq.getCookieValue`로 분리 (52강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/rq/Rq.java` | `getCookieValue(name, defaultValue)` 메서드 추가, `getActor`는 이 메서드를 호출 |
+
+`getActor` 안의 쿠키 스트림 코드를 "이름으로 쿠키 값 하나 꺼내기"라는 일반 메서드로 옮깁니다. 동작은 047과 같습니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 048 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Rq.java`**
+
+```java
+32          } else {
+33              apiKey = getCookieValue("apiKey", "");
+34          }
+...
+46      private String getCookieValue(String name, String defaultValue) {
+47          return Arrays.stream(Optional.ofNullable(req.getCookies()).orElse(new Cookie[0]))
+48                  .filter(cookie -> name.equals(cookie.getName()))
+49                  .map(Cookie::getValue)
+50                  .filter(value -> value != null && !value.isBlank())
+51                  .findFirst()
+52                  .orElse(defaultValue);
+53      }
+```
+
+- **[33]** `getActor`의 쿠키 갈래가 한 줄이 됐습니다. "apiKey 쿠키 값, 없으면 빈 문자열"이라고 읽힙니다.
+- **[46]** 쿠키 이름(`name`)과, 쿠키가 없을 때 돌려줄 값(`defaultValue`)을 받습니다. 지금은 `getActor`에서만 쓰므로 `private`입니다.
+- **[47~52]** 047의 코드와 같고, 고정돼 있던 `"apiKey"`가 `name`으로, `""`가 `defaultValue`로 바뀌었을 뿐입니다. 덕분에 apiKey가 아닌 다른 쿠키도 같은 메서드로 꺼낼 수 있습니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (24개)
