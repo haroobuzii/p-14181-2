@@ -57,6 +57,7 @@
 | `022` | Authorization 헤더 누락 예외를 400-1 응답으로 처리 (25강) |
 | `023` | 글 수정에 인증 헤더와 작성자 권한 체크 추가 (27강) |
 | `024` | 글 삭제에 인증 헤더와 작성자 권한 체크 추가 (28강) |
+| `025` | 댓글 작성자를 헤더로 인증한 회원으로 지정 (29강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -1895,5 +1896,74 @@ HTTP 헤더는 일종의 해시맵입니다. `Content-Type: application/json`, `
 |---|---|---|
 | 작성자가 삭제 | `DELETE /api/v1/posts/1` + 작성자의 apiKey | `200`, `200-1` |
 | 다른 회원이 삭제 | `DELETE /api/v1/posts/1` + 다른 회원의 apiKey | `403`, `403-1` |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (16개)
+
+## 29강: 댓글 작성자를 실제 로그인 회원으로
+
+지금까지 댓글 작성 API는 인증 정보를 받지 않고 작성자를 임시로 `user1`로 고정해 두었습니다. 29강은 글 작성(23강)과 같은 방식으로 `Authorization` 헤더에서 `apiKey`를 꺼내, **인증된 회원을 댓글 작성자로** 등록합니다. 커밋 하나(025)입니다.
+
+### 커밋 025: 댓글 작성자를 `Authorization` 헤더로 인증한 회원으로 지정 (29강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/post/postComment/controller/ApiV1PostCommentController.java` | `write`가 임시로 `user1`을 쓰던 코드를 지우고 `Authorization` 헤더로 회원을 찾음, `ServiceException` import 추가 |
+| `src/test/java/com/back/domain/post/postComment/controller/ApiV1PostCommentControllerTest.java` | `MemberService` 주입 추가, 댓글 작성 테스트 `t5`가 `user1`의 `apiKey`를 헤더로 보냄 |
+
+댓글 작성자가 항상 `user1`이던 임시 코드를 없애고, 요청을 보낸 회원이 작성자가 되게 합니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 025 커밋(원본 태그 029) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1PostCommentController.java`**
+
+```java
+110     @PostMapping
+111     @Transactional
+112     @Operation(summary = "작성")
+113     public RsData<PostCommentDto> write(
+114             @PathVariable int postId,
+115             @Valid @RequestBody PostCommentWriteReqBody reqBody,
+116             @NotBlank @Size(min = 30, max = 50) @RequestHeader("Authorization") String authorization
+117     ) {
+118         String apiKey = authorization.replace("Bearer ", "");
+119         Member actor = memberService.findByApiKey(apiKey).orElseThrow(() -> new ServiceException("401-1", "존재하지 않는 apiKey 입니다."));
+120 
+121         Post post = postService.findById(postId).get();
+122 
+123         PostComment postComment = postService.writeComment(actor, post, reqBody.content);
+```
+
+- **[116]** 글 작성(23강)과 같이 `Authorization` 헤더를 받습니다.
+- **[118~119]** 바뀌기 전에는 `Member actor = memberService.findByUsername("user1").get(); // 임시로 작성자를 user1로 지정` 이었습니다. 이제 헤더의 `apiKey`로 실제 요청한 회원을 찾고, 없으면 `401-1`을 던집니다. 이를 위해 `ServiceException` import가 추가됐습니다.
+- **[123]** 찾은 회원(`actor`)이 그대로 댓글 작성자로 넘어갑니다. 이 줄은 바뀌지 않았고, 넘어가는 값의 출처만 바뀌었습니다.
+
+**② `ApiV1PostCommentControllerTest.java`**
+
+```java
+3   import com.back.domain.member.member.entity.Member;
+4   import com.back.domain.member.member.service.MemberService;
+...
+35      @Autowired
+36      private MemberService memberService;
+...
+146     @Test
+147     @DisplayName("댓글 작성")
+148     void t5() throws Exception {
+149         int postId = 1;
+150         Member actor = memberService.findByUsername("user1").get();
+151         String actorApiKey = actor.getApiKey();
+152 
+153         ResultActions resultActions = mvc
+154                 .perform(
+155                         post("/api/v1/posts/%d/comments".formatted(postId))
+156                                 .header("Authorization", "Bearer " + actorApiKey)
+```
+
+- **[3~4, 35~36]** 테스트에서 회원을 꺼내려고 `MemberService`를 주입받습니다.
+- **[150~151, 156]** `user1`의 `apiKey`를 헤더로 보냅니다. 응답 검증(201, 작성된 댓글의 `authorId`·`authorName` 등)은 그대로이며, 응답의 작성자 정보는 실제로 저장된 댓글의 작성자와 비교합니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (16개)
