@@ -65,6 +65,7 @@
 | `030` | Rq에서 @RequestScope 제거, 싱글톤으로 변경 (35강) |
 | `031` | 글/댓글 권한 체크를 컨트롤러에서 엔티티 메서드로 이동 (36강) |
 | `032` | 인증 헤더 없는 글 쓰기 테스트와 401-1 메시지 변경 (37강) |
+| `033` | 잘못된 API 키로 글 쓰기 테스트 추가 (38강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -2613,3 +2614,61 @@ RequestScope 빈과 싱글톤 빈을 비교하면 다음과 같습니다.
 - **[186~187]** 응답 본문의 결과 코드와 바뀐 메시지를 확인합니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (17개)
+
+## 38강: 잘못된 API 키, 남의 글 수정/삭제 테스트
+
+37강에 이어 인증·인가 실패 테스트를 늘립니다. 이번 강에서는 글 API에 세 가지 실패 상황을 추가합니다.
+
+| 커밋 | 테스트 | 상황 | 기대 응답 |
+|---|---|---|---|
+| 033 | `t11` 글 쓰기, with wrong authorization header | 존재하지 않는 `apiKey`로 글 쓰기 (인증 실패) | 401, `401-3` `API 키가 유효하지 않습니다.` |
+| 034 | `t12` 글 수정, without permission | `user3`이 `user1`의 1번 글 수정 (인가 실패) | 403, `403-1` `1번 글 수정 권한이 없습니다.` |
+| 035 | `t13` 글 삭제, without permission | `user3`이 `user1`의 1번 글 삭제 (인가 실패) | 403, `403-2` `1번 글 삭제 권한이 없습니다.` |
+
+401은 "누군지 모르겠다(인증 실패)", 403은 "누군지는 알지만 권한이 없다(인가 실패)"입니다. 034에서는 권한 없음 메시지에 글·댓글 번호를 넣도록 엔티티 코드도 함께 고칩니다.
+
+### 커밋 033: 잘못된 API 키로 글 쓰기 → `401-3` 테스트 추가 (38강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/post/post/controller/ApiV1PostControllerTest.java` | `t11` "글 쓰기, with wrong authorization header" 추가 |
+
+테스트만 추가하는 커밋입니다. `Authorization` 헤더는 `Bearer` 형식으로 제대로 보냈지만 그 안의 API 키가 DB에 없는 값이면, `Rq.getActor()`의 세 번째 검사(커밋 032에서 본 `Rq.java`의 [27~29]줄)에 걸려 401이 나오는지 확인합니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 잘못된 apiKey | `POST /api/v1/posts`, `Authorization: Bearer wrong-api-key` | 401, `{"resultCode":"401-3","msg":"API 키가 유효하지 않습니다."}` |
+
+#### 코드 상세 설명
+
+> 줄 번호는 033 커밋(원본 태그 038) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1PostControllerTest.java`**
+
+```java
+190     @Test
+191     @DisplayName("글 쓰기, with wrong authorization header")
+192     void t11() throws Exception {
+193         ResultActions resultActions = mvc
+194                 .perform(
+195                         post("/api/v1/posts")
+196                                 .header("Authorization", "Bearer wrong-api-key")
+197                                 .contentType(MediaType.APPLICATION_JSON)
+...
+205                 .andDo(print());
+206
+207         resultActions
+208                 .andExpect(handler().handlerType(ApiV1PostController.class))
+209                 .andExpect(handler().methodName("write"))
+210                 .andExpect(status().isUnauthorized())
+211                 .andExpect(jsonPath("$.resultCode").value("401-3"))
+212                 .andExpect(jsonPath("$.msg").value("API 키가 유효하지 않습니다."));
+213     }
+```
+
+- **[196]** 37강의 `t10`과 다른 점은 이 한 줄입니다. 헤더는 있고 `Bearer ` 접두사도 맞으므로 `401-1`, `401-2` 검사는 통과합니다. 하지만 `wrong-api-key`를 가진 회원은 없으므로 `memberService.findByApiKey`가 빈 `Optional`을 돌려주고, `orElseThrow`가 `401-3` 예외를 던집니다.
+- **[210~212]** 상태 401과 결과 코드 `401-3`, 메시지를 확인합니다. 같은 401이라도 결과 코드 뒷자리로 "헤더 없음(1)"과 "키가 틀림(3)"을 구분할 수 있습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (18개)
