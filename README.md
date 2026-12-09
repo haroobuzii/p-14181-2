@@ -39,6 +39,7 @@
 | `004` | 글과 댓글에 작성자 추가, API 작성자는 임시로 user1 (5강) |
 | `005` | PostDto에 authorId, authorName 추가 (6강) |
 | `006` | PostCommentDto에 authorId, authorName, postId 추가 (6강) |
+| `007` | 글/댓글 테스트에 authorId, authorName, postId 검사 추가 (7강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -498,5 +499,90 @@ REST API 강의(p-14172-2)의 68강 결과 코드를 그대로 가져옵니다. 
   "content": "댓글 2-1"
 }
 ```
+
+**테스트 결과**: `./gradlew test` 전체 통과 (14개)
+
+## 7강: 바뀐 DTO 스펙을 테스트에 반영
+
+6강에서 글·댓글 DTO에 `authorId`, `authorName`, `postId`를 추가했습니다. 응답 스펙이 바뀌었으면 테스트도 그 스펙을 확인해야 합니다. 필드가 늘었다고 기존 테스트가 깨지지는 않지만(없는 필드를 검사하지 않을 뿐), 그대로 두면 새 필드가 잘못 나가도 테스트가 알아채지 못합니다. 7강은 글·댓글 컨트롤러 테스트에 새 필드 검사를 추가하는 커밋 하나입니다.
+
+### 커밋 007: 글/댓글 테스트에 `authorId`·`authorName`·`postId` 검사 추가 (7강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/post/post/controller/ApiV1PostControllerTest.java` | 글 작성·단건조회·다건조회 테스트에 `authorId`, `authorName` 검사 추가 |
+| `src/test/java/com/back/domain/post/postComment/controller/ApiV1PostCommentControllerTest.java` | 댓글 단건조회·다건조회·작성 테스트에 `authorId`, `authorName`, `postId` 검사 추가 |
+
+메인 코드는 그대로이고 테스트만 늘었습니다. 6강에서 바꾼 DTO 스펙을 테스트가 확인합니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 007 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1PostControllerTest.java`**
+
+```java
+50          Post post = postService.findLatest().get();
+51
+52          resultActions
+...
+58                  .andExpect(jsonPath("$.data.id").value(post.getId()))
+...
+61                  .andExpect(jsonPath("$.data.authorId").value(post.getAuthor().getId()))
+62                  .andExpect(jsonPath("$.data.authorName").value(post.getAuthor().getName()))
+63                  .andExpect(jsonPath("$.data.title").value("제목"))
+```
+
+```java
+205          Post post = postService.findById(id).get();
+...
+214                  .andExpect(jsonPath("$.authorId").value(post.getAuthor().getId()))
+215                  .andExpect(jsonPath("$.authorName").value(post.getAuthor().getName()))
+```
+
+```java
+257          for (int i = 0; i < posts.size(); i++) {
+258              Post post = posts.get(i);
+...
+263                      .andExpect(jsonPath("$[%d].authorId".formatted(i)).value(post.getAuthor().getId()))
+264                      .andExpect(jsonPath("$[%d].authorName".formatted(i)).value(post.getAuthor().getName()))
+```
+
+- **[61~62]** 글 작성(`t1`) 테스트입니다. 작성 응답은 `RsData`로 감싸져 있으므로 경로가 `$.data.authorId`입니다. 기대값은 하드코딩하지 않고, **[50]** 에서 DB에서 꺼낸 방금 쓴 글의 작성자(`post.getAuthor()`)에서 가져옵니다. 지금은 컨트롤러가 작성자를 user1로 고정하므로 user1의 값과 비교하게 됩니다.
+- **[214~215]** 글 단건조회(`t4`) 테스트입니다. 조회 응답은 `RsData` 없이 `PostDto`가 바로 나가므로 경로가 `$.authorId`입니다.
+- **[263~264]** 글 다건조회(`t5`) 테스트입니다. 응답 배열의 `i`번째 항목(`$[i]`)과 DB의 `i`번째 글을 하나씩 비교합니다.
+- `jsonPath(...)`는 응답 JSON에서 해당 경로의 값을 꺼내고, `.value(...)`는 그 값이 기대값과 같은지 확인합니다.
+
+**② `ApiV1PostCommentControllerTest.java`**
+
+```java
+46          Post post = postService.findById(postId).get();
+47          PostComment postComment = post.findCommentById(id).get();
+...
+56                  .andExpect(jsonPath("$.authorId").value(postComment.getAuthor().getId()))
+57                  .andExpect(jsonPath("$.authorName").value(postComment.getAuthor().getName()))
+58                  .andExpect(jsonPath("$.postId").value(postComment.getPost().getId()))
+```
+
+```java
+89                      .andExpect(jsonPath("$[%d].authorId".formatted(i)).value(postComment.getAuthor().getId()))
+90                      .andExpect(jsonPath("$[%d].authorName".formatted(i)).value(postComment.getAuthor().getName()))
+91                      .andExpect(jsonPath("$[%d].postId".formatted(i)).value(postComment.getPost().getId()))
+```
+
+```java
+159          Post post = postService.findById(postId).get();
+160          PostComment postComment = post.getComments().getLast();
+...
+171                  .andExpect(jsonPath("$.data.authorId").value(postComment.getAuthor().getId()))
+172                  .andExpect(jsonPath("$.data.authorName").value(postComment.getAuthor().getName()))
+173                  .andExpect(jsonPath("$.data.postId").value(postComment.getPost().getId()))
+```
+
+- **[56~58]** 댓글 단건조회(`t1`): 작성자 id·이름과 `postId`가 DB의 댓글과 같은지 확인합니다.
+- **[89~91]** 댓글 다건조회(`t2`): 1번 글의 댓글 목록을 순서대로 비교합니다. 5강 샘플 데이터에서 1번 글의 댓글은 user1, user1, user2가 썼으므로 작성자가 서로 다른 항목도 검사하게 됩니다.
+- **[171~173]** 댓글 작성(`t5`): **[160]** 에서 방금 단 댓글(목록의 마지막)을 꺼내 응답과 비교합니다. 응답이 `RsData`이므로 `$.data.` 아래를 봅니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (14개)
