@@ -54,6 +54,7 @@
 | `019` | 로그인 테스트 추가 (20강) |
 | `020` | 로그인 API 구현, 응답으로 회원 정보와 apiKey 반환 (20강) |
 | `021` | 글 작성 시 apiKey를 Authorization Bearer 헤더로 받음 (23강) |
+| `022` | Authorization 헤더 누락 예외를 400-1 응답으로 처리 (25강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -1652,5 +1653,75 @@ HTTP 헤더는 일종의 해시맵입니다. `Content-Type: application/json`, `
 |---|---|---|
 | 정상 | `POST /api/v1/posts` + `Authorization: Bearer {user1의 apiKey}` | `201`, `201-1` |
 | DB에 없는 apiKey | `Authorization: Bearer {형식만 맞는 다른 문자열}` | `401`, `401-1 존재하지 않는 apiKey 입니다.` |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (16개)
+
+## 24강: Postman은 `Authorization` 탭에서 설정 (커밋 없음)
+
+23강부터 서버가 `apiKey`를 `Authorization: Bearer {apiKey}` 헤더로 받습니다. Postman에서 이 헤더를 **Headers** 탭에 직접 적을 수도 있지만, `Authorization` 헤더는 전용 탭에서 설정하는 것이 정석입니다.
+
+1. **Headers** 탭에 직접 넣었던 `Authorization` 항목을 지웁니다.
+2. **Authorization** 탭에서 Auth Type을 `Bearer Token`으로 고릅니다.
+3. `Token` 칸에 `{{apiKey}}`를 넣습니다. Postman이 요청을 보낼 때 `Authorization: Bearer <apiKey 값>` 헤더를 알아서 만들어 줍니다(`Bearer ` 접두어를 직접 쓰지 않아도 됩니다).
+
+## 25강: `Authorization` 헤더가 없을 때의 응답 정리
+
+23강에서 `@RequestHeader("Authorization")`로 헤더를 받게 했는데, 이 헤더는 기본적으로 **필수**입니다. 요청에 `Authorization` 헤더가 아예 없으면 컨트롤러 메서드가 실행되기도 전에 스프링이 `MissingRequestHeaderException`을 던집니다. 이 예외는 아직 `GlobalExceptionHandler`가 처리하지 않으므로, 클라이언트는 우리가 정한 `RsData` 형식이 아닌 응답을 받게 됩니다.
+
+25강은 이 예외를 잡아 다른 검증 실패와 같은 모양(`400-1`, `필드-규칙-메시지`)의 응답으로 바꿉니다. 커밋 하나(022)입니다.
+
+### 커밋 022: `MissingRequestHeaderException`을 `400-1` 응답으로 처리 (25강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/globalExceptionHandler/GlobalExceptionHandler.java` | `MissingRequestHeaderException` 처리 메서드와 import 추가 |
+
+필수 헤더(`Authorization`)가 빠진 요청이 들어왔을 때, 스프링 기본 오류 응답 대신 우리 `RsData` 형식의 `400-1` 응답을 돌려주게 합니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 022 커밋(원본 태그 025) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `GlobalExceptionHandler.java`**
+
+```java
+12  import org.springframework.web.bind.MissingRequestHeaderException;
+...
+62      @ExceptionHandler(MethodArgumentNotValidException.class)
+63      public ResponseEntity<RsData<Void>> handle(MethodArgumentNotValidException ex) {
+...
+69                  .map(error -> error.getField() + "-" + error.getCode() + "-" + error.getDefaultMessage())
+...
+93      @ExceptionHandler(MissingRequestHeaderException.class)
+94      public ResponseEntity<RsData<Void>> handle(MissingRequestHeaderException ex) {
+95          return new ResponseEntity<>(
+96                  new RsData<>(
+97                          "400-1",
+98                          "%s-%s-%s".formatted(
+99                                  ex.getHeaderName(),
+100                                 "NotBlank",
+101                                 ex.getLocalizedMessage()
+102                         )
+103                 ),
+104                 BAD_REQUEST
+105         );
+106     }
+```
+
+- **[12]** 스프링이 `@RequestHeader`로 지정한 필수 헤더가 요청에 없을 때 던지는 예외 클래스입니다. 이 예외는 컨트롤러 메서드에 넘길 인자를 준비하는 단계에서 발생하므로, 컨트롤러 안의 코드는 실행되지 않습니다.
+- **[93]** `@ExceptionHandler(MissingRequestHeaderException.class)`: 이 클래스(`@RestControllerAdvice`)에 이미 있던 다른 처리기들처럼, 어느 컨트롤러에서든 이 예외가 나면 이 메서드가 응답을 만듭니다. 메서드 이름은 모두 `handle`이고 매개변수 타입으로 구분됩니다(오버로딩).
+- **[95, 104]** `ResponseEntity`로 감싸 HTTP 상태 코드를 `400 BAD_REQUEST`로 정합니다.
+- **[97~102]** 결과 코드는 다른 입력 검증 실패와 같은 `400-1`이고, 메시지는 `헤더이름-NotBlank-예외메시지` 형식입니다.
+  - `ex.getHeaderName()`: 빠진 헤더 이름, 여기서는 `Authorization`.
+  - `"NotBlank"`: 헤더가 "비어 있으면 안 된다"는 위반이라는 뜻으로 고정 문자열을 넣었습니다.
+  - `ex.getLocalizedMessage()`: 스프링이 만든 예외 메시지(`Required request header 'Authorization' for method parameter type String is not present` 형태)입니다.
+- **[62~69]** 이 형식은 위쪽 `MethodArgumentNotValidException` 처리기의 `필드-규칙-메시지`(예: `title-NotBlank-must not be blank`)와 모양을 맞춘 것입니다. 본문 필드가 빠졌든 헤더가 빠졌든 클라이언트는 같은 형식의 오류를 받게 됩니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 헤더 없음 | `POST /api/v1/posts` (Authorization 헤더 없음) | `400`, `resultCode: 400-1`, `msg: Authorization-NotBlank-Required request header 'Authorization' ... is not present` |
+| 헤더 있음 | `Authorization: Bearer {apiKey}` | 23강과 같음 |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (16개)
