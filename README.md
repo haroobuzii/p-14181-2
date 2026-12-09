@@ -79,6 +79,7 @@
 | `044` | Rq.setCookie에서 path=/, HttpOnly 설정 (49강) |
 | `045` | apiKey 쿠키로 내 정보 조회하는 테스트 추가 (51강) |
 | `046` | Authorization 헤더가 없으면 apiKey 쿠키로 인증 (51강) |
+| `047` | 쿠키 배열 null 검사를 Optional로 처리 (52강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -3583,5 +3584,47 @@ const response = await fetch("http://localhost:8080/api/v1/posts/1", {
 | 헤더로 인증 (앱) | `GET /api/v1/members/me`, `Authorization: Bearer {apiKey}` | `200-1` 내 정보 |
 | 쿠키로 인증 (웹) | `GET /api/v1/members/me`, `Cookie: apiKey={apiKey}` | `200-1` 내 정보 |
 | 둘 다 없음 | `GET /api/v1/members/me` | `401-1` 로그인 후 이용해주세요. |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (24개)
+
+## 52강: `getActor` 리팩토링, `getCookieValue`·`getHeader` 추가
+
+51강에서 `getActor`가 쿠키도 읽게 되면서 메서드 안에 null 검사와 스트림 코드가 섞여 길어졌습니다. 동작은 그대로 두고 읽기 좋게 정리합니다. "쿠키 값 하나 꺼내기", "헤더 값 하나 꺼내기"는 앞으로도 자주 쓸 일이므로 `Rq`의 작은 메서드로 떼어 냅니다. 31·34강에서 `Rq`에 컨트롤러 공통 코드를 모았던 것과 같은 흐름입니다.
+
+52강은 커밋 세 개입니다. `req.getCookies()`의 null 검사를 `Optional`로 바꾸고(047), 쿠키 값 꺼내는 부분을 `getCookieValue`로(048), 헤더 값 꺼내는 부분을 `getHeader`로(049) 옮깁니다.
+
+### 커밋 047: 쿠키 배열의 null 검사를 `Optional`로 처리 (52강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/rq/Rq.java` | `req.getCookies() == null ? ... : ...` 삼항 연산자를 `Optional.ofNullable(...).orElse(new Cookie[0])`로 바꾸고, 값이 빈 쿠키는 건너뛰는 `filter` 추가 |
+
+51강에서 넣은 쿠키 읽기 코드를 한 줄의 스트림으로 정리하는 리팩토링입니다. 다음 커밋에서 이 부분을 메서드로 떼어 내기 쉬운 모양이 됩니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 047 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Rq.java`**
+
+```java
+12  import java.util.Arrays;
+13  import java.util.Optional;
+...
+32          } else {
+33              apiKey = Arrays.stream(Optional.ofNullable(req.getCookies()).orElse(new Cookie[0]))
+34                      .filter(cookie -> "apiKey".equals(cookie.getName()))
+35                      .map(Cookie::getValue)
+36                      .filter(value -> value != null && !value.isBlank())
+37                      .findFirst()
+38                      .orElse("");
+39          }
+```
+
+- **[33]** `Optional.ofNullable(x)`는 `x`가 `null`일 수도 있는 값을 감싸는 상자입니다. `.orElse(new Cookie[0])`는 "값이 `null`이면 길이 0인 쿠키 배열을 대신 써라"입니다. 쿠키가 없을 때도 빈 배열로 스트림을 만들 수 있으므로, 046의 `== null ? "" : ...` 분기가 사라집니다. 빈 배열이면 스트림에 아무것도 없어 결국 [38]의 `""`가 됩니다.
+- **[36]** 새로 추가된 조건입니다. 이름이 `apiKey`여도 **값이 비어 있는 쿠키는 건너뜁니다.** 비어 있는 값을 apiKey로 골라 버리는 일을 막고, 같은 이름의 다른 쿠키가 있다면 값이 있는 쪽을 고르게 됩니다.
+- 그 밖의 흐름(이름으로 거르기 → 값 꺼내기 → 첫 번째 → 없으면 `""`)은 046과 같습니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (24개)
