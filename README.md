@@ -41,6 +41,7 @@
 | `006` | PostCommentDto에 authorId, authorName, postId 추가 (6강) |
 | `007` | 글/댓글 테스트에 authorId, authorName, postId 검사 추가 (7강) |
 | `008` | 글 작성 시 username 파라미터로 작성자 지정 (9강) |
+| `009` | ConstraintViolationException을 400-1로 응답 (9강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -671,5 +672,69 @@ REST API 강의(p-14172-2)의 68강 결과 코드를 그대로 가져옵니다. 
 | 정상 | `POST /api/v1/posts?username=user1` + 제목/내용 | `201-1`, 작성자 user1 |
 | 다른 회원으로 | `POST /api/v1/posts?username=user2` + 제목/내용 | `201-1`, 작성자 user2 (사칭 가능) |
 | 없는 회원 | `POST /api/v1/posts?username=nobody` | `404-1` 해당 데이터가 존재하지 않습니다. |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (14개)
+
+### 커밋 009: `ConstraintViolationException`을 `400-1`로 응답 (9강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/globalExceptionHandler/GlobalExceptionHandler.java` | `ConstraintViolationException` 처리 메서드 추가 |
+
+커밋 008에서 `username` 파라미터에 검증을 붙였지만, 검증에 실패하면 나는 `ConstraintViolationException`을 처리하는 곳이 없었습니다. 이 커밋으로 그 경우도 요청 본문 검증 실패(`MethodArgumentNotValidException`)와 같은 모양, 즉 `400` 상태에 `resultCode` `400-1`과 `필드명-규칙-메시지` 형식의 `msg`로 응답합니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 009 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `GlobalExceptionHandler.java`**
+
+```java
+34      @ExceptionHandler(ConstraintViolationException.class)
+35      public ResponseEntity<RsData<Void>> handle(ConstraintViolationException ex) {
+36          String message = ex.getConstraintViolations()
+37                  .stream()
+38                  .map(violation -> {
+39                      String field = violation.getPropertyPath().toString().split("\\.", 2)[1];
+40                      String[] messageTemplateBits = violation.getMessageTemplate()
+41                              .split("\\.");
+42                      String code = messageTemplateBits[messageTemplateBits.length - 2];
+43                      String _message = violation.getMessage();
+44
+45                      return "%s-%s-%s".formatted(field, code, _message);
+46                  })
+47                  .sorted(Comparator.comparing(String::toString))
+48                  .collect(Collectors.joining("\n"));
+49
+50          return new ResponseEntity<>(
+51                  new RsData<>(
+52                          "400-1",
+53                          message
+54                  ),
+55                  BAD_REQUEST
+56          );
+57      }
+...
+59      @ExceptionHandler(MethodArgumentNotValidException.class)
+60      public ResponseEntity<RsData<Void>> handle(MethodArgumentNotValidException ex) {
+...
+66                  .map(error -> error.getField() + "-" + error.getCode() + "-" + error.getDefaultMessage())
+```
+
+- **[34]** `@ExceptionHandler(ConstraintViolationException.class)`: 컨트롤러에서 이 예외가 밖으로 나오면 이 메서드가 대신 응답을 만듭니다. 메서드 이름은 다른 핸들러처럼 `handle`로 같고, 파라미터 타입으로 구분됩니다(오버로딩).
+- **[36~37]** 한 요청에서 여러 규칙이 동시에 어긋날 수 있으므로, 위반 목록(`getConstraintViolations()`)을 하나씩 문자열로 바꿉니다.
+- **[39]** 필드 이름 구하기: 메서드 파라미터 검증의 경로(`getPropertyPath()`)는 `메서드명.파라미터명` 모양(예: `write.username`)입니다. 첫 번째 `.`에서 둘로 나눠 뒤쪽(`username`)만 씁니다.
+- **[40~42]** 규칙 이름 구하기: 메시지 템플릿은 `{jakarta.validation.constraints.NotBlank.message}` 같은 모양입니다. `.`으로 쪼갠 뒤 끝에서 두 번째 조각을 꺼내면 `NotBlank`, `Size` 같은 규칙 이름이 됩니다.
+- **[43]** 실제 오류 메시지(템플릿이 번역된 문장)입니다.
+- **[45]** `username-NotBlank-<메시지>` 형식으로 합칩니다. **[66]** 의 `MethodArgumentNotValidException` 처리(`필드-코드-메시지`)와 같은 형식이라, 클라이언트는 본문 검증이든 파라미터 검증이든 같은 방식으로 오류를 읽을 수 있습니다.
+- **[47~48]** 정렬한 뒤 줄바꿈으로 이어 붙입니다. 위반 순서가 매번 달라질 수 있으므로 정렬해서 결과를 일정하게 만듭니다.
+- **[50~56]** HTTP 상태 `400 Bad Request`, `resultCode` `400-1`로 응답합니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| username 없음 | `POST /api/v1/posts` + 제목/내용 | `400`, `400-1`, `username-NotBlank-...` |
+| username 너무 짧음 | `POST /api/v1/posts?username=a` + 제목/내용 | `400`, `400-1`, `username-Size-...` |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (14개)
