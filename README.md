@@ -55,6 +55,7 @@
 | `020` | 로그인 API 구현, 응답으로 회원 정보와 apiKey 반환 (20강) |
 | `021` | 글 작성 시 apiKey를 Authorization Bearer 헤더로 받음 (23강) |
 | `022` | Authorization 헤더 누락 예외를 400-1 응답으로 처리 (25강) |
+| `023` | 글 수정에 인증 헤더와 작성자 권한 체크 추가 (27강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -1723,5 +1724,103 @@ HTTP 헤더는 일종의 해시맵입니다. `Content-Type: application/json`, `
 |---|---|---|
 | 헤더 없음 | `POST /api/v1/posts` (Authorization 헤더 없음) | `400`, `resultCode: 400-1`, `msg: Authorization-NotBlank-Required request header 'Authorization' ... is not present` |
 | 헤더 있음 | `Authorization: Bearer {apiKey}` | 23강과 같음 |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (16개)
+
+## 26강: Postman 인증정보 상속 (커밋 없음)
+
+24강 방식대로라면 요청마다 Authorization 탭을 설정해야 합니다. Postman은 인증정보를 **콜렉션 → 폴더 → 요청** 순서로 물려주므로, 콜렉션에 한 번만 설정하면 됩니다.
+
+1. 콜렉션 설정의 **Authorization** 탭에서 `Bearer Token`, Token `{{apiKey}}`를 설정합니다.
+2. 각 요청(과 폴더)의 Authorization 탭은 `Inherit auth from parent`로 둡니다. 그러면 부모(폴더, 그 위의 콜렉션)의 설정을 그대로 씁니다.
+
+우선순위는 가까운 쪽이 이깁니다.
+
+| 순위 | 설정 위치 | 적용 범위 |
+|---|---|---|
+| 1 (가장 높음) | 요청에 개별 설정 | 그 요청만 |
+| 2 | 폴더에 개별 설정 | 그 폴더 안의 요청들 |
+| 3 (가장 낮음) | 콜렉션 공통 설정 | 상속받는 모든 요청 |
+
+예를 들어 콜렉션에 기본 토큰을 두고, 특정 폴더나 요청만 다른 회원의 토큰으로 바꿔 테스트할 수 있습니다.
+
+## 27강: 글 수정에 인증과 인가(권한 체크) 추가
+
+지금까지 인증 정보를 받는 곳은 글 작성뿐이라, 글 수정은 누구나(심지어 로그인하지 않아도) 할 수 있었습니다. 27강은 글 수정에도 `Authorization` 헤더를 받고, 한 걸음 더 나아가 **이 사람이 이 글을 고칠 자격이 있는지**까지 확인합니다.
+
+여기서 두 용어를 구분합니다.
+
+- **인증(Authentication)**: 사용자가 **누구인지** 확인하는 과정입니다. 아이디·비밀번호 입력, 토큰(지금은 `apiKey`) 검증으로 신원을 증명합니다. 실패하면 `401`을 씁니다.
+- **인가(Authorization)**: 인증된 사용자가 그 리소스에 **접근할 권한이 있는지** 확인하는 과정, 즉 권한 체크입니다. 예: 본인만 글 수정 가능, 관리자만 글 삭제 가능. 실패하면 `403`을 씁니다.
+
+헤더 이름은 `Authorization`이지만 실제로 담기는 것은 인증 정보라는 점이 헷갈리기 쉬우니 주의하세요. 커밋 하나(023)입니다.
+
+### 커밋 023: 글 수정에 인증 헤더와 작성자 권한 체크 추가 (27강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/post/post/controller/ApiV1PostController.java` | `modify`가 `Authorization` 헤더를 받아 회원을 찾고(인증), 그 회원이 글 작성자가 아니면 `403-1`을 던짐(인가) |
+| `src/test/java/com/back/domain/post/post/controller/ApiV1PostControllerTest.java` | 글 수정 테스트 `t2`가 1번 글 작성자의 `apiKey`를 헤더로 보냄 |
+
+글 수정에 처음으로 **인가(권한 체크)** 가 들어갑니다. 인증에 실패하면 `401-1`, 인증은 됐지만 작성자가 아니면 `403-1`입니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 023 커밋(원본 태그 027) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1PostController.java`**
+
+```java
+109     @PutMapping("/{id}")
+110     @Transactional
+111     @Operation(summary = "수정")
+112     public RsData<Void> modify(
+113             @PathVariable int id,
+114             @RequestBody @Valid PostModifyReqBody reqBody,
+115             @NotBlank @Size(min = 30, max = 50) @RequestHeader("Authorization") String authorization
+116     ) {
+117         String apiKey = authorization.replace("Bearer ", "");
+118         Member actor = memberService.findByApiKey(apiKey).orElseThrow(() -> new ServiceException("401-1", "존재하지 않는 apiKey 입니다."));
+119 
+120         Post post = postService.findById(id).get();
+121 
+122         if (!actor.equals(post.getAuthor()))
+123             throw new ServiceException("403-1", "글 수정 권한이 없습니다.");
+124 
+125         postService.modify(post, reqBody.title, reqBody.content);
+```
+
+- **[115~118]** **인증** 부분입니다. 23강의 글 작성과 똑같이 `Authorization` 헤더를 받아 `Bearer `를 떼고 `apiKey`로 요청한 회원(`actor`)을 찾습니다. 못 찾으면 `401-1`입니다.
+- **[122~123]** **인가** 부분입니다. 요청한 회원이 이 글의 작성자(`post.getAuthor()`)와 같은 회원이 아니면 `403-1 글 수정 권한이 없습니다.`를 던집니다. `ServiceException`은 `GlobalExceptionHandler`가 결과 코드 앞 숫자(`403`)를 HTTP 상태 코드로 써서 응답합니다.
+  - 비교에 `==`가 아니라 `equals()`를 씁니다. `==`는 두 변수가 **같은 객체**인지를 보지만, 같은 회원이라도 서로 다른 경로로 불러온 객체일 수 있습니다. 엔티티의 공통 부모 `BaseEntity`에 정의된 `equals()`는 **같은 타입이고 `id`가 같으면** 같은 회원으로 판단하고, `hashCode()`도 같은 `id`로 계산합니다.
+- **[120, 125]** 권한 확인을 통과한 경우에만 실제 수정이 일어납니다.
+
+**② `ApiV1PostControllerTest.java`**
+
+```java
+167     @Test
+168     @DisplayName("글 수정")
+169     void t2() throws Exception {
+170         int id = 1;
+171         Post post = postService.findById(id).get();
+172         Member actor = post.getAuthor();
+173         String actorApiKey = actor.getApiKey();
+174 
+175         ResultActions resultActions = mvc
+176                 .perform(
+177                         put("/api/v1/posts/" + id)
+178                                 .header("Authorization", "Bearer " + actorApiKey)
+```
+
+- **[171~173]** 아무 회원이 아니라 **1번 글의 작성자**를 꺼내 그 회원의 `apiKey`를 씁니다. 이제 작성자가 아니면 수정이 막히므로, 정상 수정을 확인하는 테스트는 반드시 작성자로 요청해야 합니다.
+- **[178]** 그 `apiKey`를 `Authorization` 헤더로 보냅니다. 기대하는 결과(`200`, `200-1`, `1번 글이 수정되었습니다.`)는 그대로입니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 작성자가 수정 | `PUT /api/v1/posts/1` + 작성자의 apiKey | `200`, `200-1` |
+| 다른 회원이 수정 | `PUT /api/v1/posts/1` + 다른 회원의 apiKey | `403`, `403-1 글 수정 권한이 없습니다.` |
+| 없는 apiKey | 형식만 맞는 다른 문자열 | `401`, `401-1` |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (16개)
