@@ -63,6 +63,7 @@
 | `028` | 글 컨트롤러에서 Rq 확인용 출력 코드 제거 (32강) |
 | `029` | 컨트롤러의 인증 코드를 Rq.getActor()로 옮김 (33강) |
 | `030` | Rq에서 @RequestScope 제거, 싱글톤으로 변경 (35강) |
+| `031` | 글/댓글 권한 체크를 컨트롤러에서 엔티티 메서드로 이동 (36강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -2411,5 +2412,121 @@ RequestScope 빈과 싱글톤 빈을 비교하면 다음과 같습니다.
 - **[14]** 그래도 요청이 섞이지 않는 이유가 이 줄입니다. 싱글톤 `Rq`에 주입된 `req`는 특정 요청의 진짜 `HttpServletRequest`가 아니라 **프록시**이고, `req.getHeader(...)`를 부를 때마다 **지금 처리 중인 요청**의 실제 `HttpServletRequest`로 호출을 넘겨 줍니다. A 요청을 처리하는 중이면 A의 헤더를, B 요청 중이면 B의 헤더를 읽습니다(35강의 "마법의 카드키").
 - **[13~14]** `Rq`의 필드는 싱글톤 `MemberService`와 프록시 `req` 둘뿐이고, `getActor()`는 요청에서 값을 **읽기만** 할 뿐 결과를 필드에 저장하지 않습니다. 그래서 모든 요청이 `Rq` 하나를 공유해도 안전합니다. 만약 `private Member loginMember;`처럼 요청별 값을 필드에 담는다면 다시 `@RequestScope`가 필요합니다.
 - 요청마다 `Rq` 객체를 새로 만들지 않아도 되므로 오히려 더 좋습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (16개)
+
+## 36강: 권한 체크 로직을 엔티티로 옮기기
+
+35강까지 글·댓글의 수정/삭제 API는 컨트롤러 안에서 `if (!actor.equals(post.getAuthor())) throw ...`로 직접 권한을 확인했습니다. 이번 강에서는 이 확인을 `Post`, `PostComment` 엔티티의 메서드(`checkActorCanModify`, `checkActorCanDelete`)로 옮깁니다.
+
+강의에서는 먼저 두 용어를 정리합니다.
+
+- **인증(Authentication)**: "너 누구야?" 요청한 사용자가 누구인지 확인하는 것입니다. 신분증(여기서는 `apiKey`)이 위조되지 않았는지 확인하는 것도 포함됩니다. 지금 코드에서는 `Rq.getActor()`가 이 일을 합니다.
+- **인가(Authorization)**: "너 이거 할 수 있어?" 확인된 사용자가 특정 작업을 할 권한이 있는지 확인하는 것입니다. "이 글의 작성자인가?"가 바로 인가입니다.
+
+비즈니스 로직을 담을 수 있는 곳은 서비스와 엔티티입니다. "작성자만 수정·삭제할 수 있다"는 글 자체의 규칙이므로 엔티티에 두면, 컨트롤러는 `post.checkActorCanModify(actor)` 한 줄만 부르면 됩니다. 커밋은 031 하나입니다.
+
+### 커밋 031: 글/댓글 권한 체크를 엔티티의 `checkActorCanModify`·`checkActorCanDelete`로 옮김 (36강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/post/post/entity/Post.java` | `checkActorCanModify`, `checkActorCanDelete` 추가, `ServiceException` import 추가 |
+| `src/main/java/com/back/domain/post/postComment/entity/PostComment.java` | 같은 이름의 두 메서드 추가, `ServiceException` import 추가 |
+| `src/main/java/com/back/domain/post/post/controller/ApiV1PostController.java` | `delete`, `modify`의 `if` 권한 체크를 엔티티 메서드 호출로 교체, 쓰지 않게 된 `ServiceException` import 삭제 |
+| `src/main/java/com/back/domain/post/postComment/controller/ApiV1PostCommentController.java` | 위와 같음(댓글) |
+
+권한 체크 코드의 위치를 옮기는 리팩토링입니다. 다만 결과 코드가 하나 정리됩니다. 35강까지는 글 삭제 권한이 없을 때도 `403-1 글 수정 권한이 없습니다.`가 나갔고(수정 쪽 코드를 그대로 복사한 흔적), 댓글 삭제도 `403-1`이었습니다. 이제 **수정은 `403-1`, 삭제는 `403-2`** 로 나뉘고 메시지도 각각 맞게 바뀝니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 031 커밋(원본 태그 036) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Post.java`**
+
+```java
+5   import com.back.global.exception.ServiceException;
+...
+24      @ManyToOne
+25      private Member author;
+...
+63      public void checkActorCanModify(Member actor) {
+64          if (!author.equals(actor))
+65              throw new ServiceException("403-1", "글 수정 권한이 없습니다.");
+66      }
+67
+68      public void checkActorCanDelete(Member actor) {
+69          if (!author.equals(actor))
+70              throw new ServiceException("403-2", "글 삭제 권한이 없습니다.");
+71      }
+```
+
+- **[63~66]** "이 `actor`가 이 글을 수정할 수 있는가"를 글 스스로 판단합니다. 엔티티는 자기 필드 `author`를 바로 볼 수 있으므로 `post.getAuthor()`를 꺼낼 필요가 없습니다.
+- **[64]** `author.equals(actor)`는 `BaseEntity`에서 재정의한 `equals`를 씁니다. 같은 클래스이고 `id`가 같으면 같은 회원으로 봅니다. 그래서 DB에서 따로 조회해 온 `Member` 객체끼리도 비교가 됩니다.
+- **[65], [70]** 권한이 없으면 예외를 던지고 끝냅니다. 반환값 없이(`void`) 예외로 실패를 알리므로, 호출하는 쪽은 "통과하면 다음 줄로 간다"고만 생각하면 됩니다. 던진 `ServiceException`은 지금까지처럼 `GlobalExceptionHandler`가 받아 결과 코드 앞 세 자리(403)를 HTTP 상태로 내려 줍니다.
+- 수정은 `403-1`, 삭제는 `403-2`로 결과 코드를 구분했습니다.
+
+**② `PostComment.java`**
+
+```java
+34      public void checkActorCanModify(Member actor) {
+35          if (!author.equals(actor))
+36              throw new ServiceException("403-1", "댓글 수정 권한이 없습니다.");
+37      }
+38
+39      public void checkActorCanDelete(Member actor) {
+40          if (!author.equals(actor))
+41              throw new ServiceException("403-2", "댓글 삭제 권한이 없습니다.");
+42      }
+```
+
+- **[34~42]** 글과 같은 모양입니다. 메서드 이름을 똑같이 맞춰 두어 글이든 댓글이든 같은 방식으로 권한을 확인합니다.
+
+**③ `ApiV1PostController.java`**
+
+```java
+56      public RsData<Void> delete(@PathVariable int id) {
+57          Member actor = rq.getActor();
+58
+59          Post post = postService.findById(id).get();
+60
+61          post.checkActorCanDelete(actor);
+62
+63          postService.delete(post);
+...
+117         Member actor = rq.getActor();
+118
+119         Post post = postService.findById(id).get();
+120
+121         post.checkActorCanModify(actor);
+122
+123         postService.modify(post, reqBody.title, reqBody.content);
+```
+
+- **[57]** 인증: 요청한 사람이 누구인지 `Rq`로 알아냅니다.
+- **[61], [121]** 인가: 두 줄짜리 `if`가 엔티티 메서드 호출 한 줄로 바뀌었습니다. 이전에는 삭제(`delete`)에서도 `403-1 글 수정 권한이 없습니다.`를 던지고 있었는데, 이제 `checkActorCanDelete`가 `403-2 글 삭제 권한이 없습니다.`를 던집니다.
+- 컨트롤러가 더 이상 `ServiceException`을 직접 쓰지 않으므로 import를 지웠습니다.
+
+**④ `ApiV1PostCommentController.java`**
+
+```java
+63          Member actor = rq.getActor();
+64
+65          Post post = postService.findById(postId).get();
+66          PostComment postComment = post.findCommentById(id).get();
+67
+68          postComment.checkActorCanDelete(actor);
+...
+94          Member actor = rq.getActor();
+95
+96          Post post = postService.findById(postId).get();
+97          PostComment postComment = post.findCommentById(id).get();
+98
+99          postComment.checkActorCanModify(actor);
+```
+
+- **[68]** 댓글 삭제(`delete`). 이전에는 `403-1`이었는데 이제 `403-2 댓글 삭제 권한이 없습니다.`입니다.
+- **[99]** 댓글 수정(`modify`). `403-1 댓글 수정 권한이 없습니다.`로 이전과 같습니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (16개)
