@@ -47,6 +47,7 @@
 | `012` | GlobalExceptionHandler에 ServiceException 처리 추가 (11강) |
 | `013` | ServiceException 응답 상태 코드를 resultCode에 맞춤 (11강) |
 | `014` | 회원에 apiKey 추가, username·apiKey 유니크 설정 (14강) |
+| `015` | 글 작성 시 username/password 대신 apiKey로 인증 (15강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -1012,5 +1013,103 @@ username과 password가 모두 맞아야 글을 쓸 수 있습니다. 9강의 �
 - **[26]** `UUID.randomUUID().toString()`: 자바 표준 라이브러리로 `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` 형태의 36글자 무작위 문자열을 만듭니다. 사실상 겹칠 일이 없고 추측하기도 어렵습니다. 생성자에서 만들기 때문에 `MemberService.join` → `new Member(...)`로 가입하는 모든 회원(`BaseInitData`의 샘플 회원 포함)이 자동으로 `apiKey`를 갖습니다. 별도 setter는 없습니다.
 
 > 참고: `application.yaml`은 `ddl-auto: update`이고 `BaseInitData.work1`은 회원이 이미 있으면 샘플 회원을 다시 만들지 않습니다. 그래서 이전 강에서 만들어진 `db_dev` 파일을 그대로 쓰면 기존 회원들의 `apiKey`는 비어 있습니다(`null`). 샘플 회원에 `apiKey`가 생기게 하려면 `db_dev` 파일을 지우고 다시 실행하세요. 테스트는 매번 새로 만드는 메모리 DB(`jdbc:h2:mem:db_test`)라서 상관없습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (14개)
+
+## 15강: 글 작성 인증을 `apiKey`로
+
+14강에서 모든 회원이 `apiKey`를 갖게 됐으니, 이제 글 작성 API가 `username`/`password` 대신 `apiKey` 하나만 받아서 작성자를 알아내도록 바꿉니다.
+
+이로써 13강에서 정리한 두 문제가 (완벽하지는 않지만) 해결됩니다.
+
+- 매 요청마다 `username`/`password`를 보내야 한다 → 대신 `apiKey`를 보냅니다. `apiKey`가 유출되는 것도 문제지만 아이디·비밀번호가 유출되는 것보다는 낫습니다.
+- 클라이언트에 `username`/`password`를 저장해야 한다 → 대신 `apiKey`를 저장합니다.
+
+### 커밋 015: 글 작성 시 `username`/`password` 대신 `apiKey`로 인증 (15강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/repository/MemberRepository.java` | `findByApiKey` 추가 |
+| `src/main/java/com/back/domain/member/member/service/MemberService.java` | `findByApiKey` 추가 |
+| `src/main/java/com/back/domain/post/post/controller/ApiV1PostController.java` | `write`가 `username`·`password` 대신 `apiKey`를 받고, 그 값으로 작성자를 찾음 |
+| `src/test/java/com/back/domain/post/post/controller/ApiV1PostControllerTest.java` | 글 작성 테스트(`t1`)가 `user1`의 `apiKey`를 꺼내 `?apiKey=...`로 요청 |
+
+글 작성 요청이 `POST /api/v1/posts?username=user1&password=1234`에서 `POST /api/v1/posts?apiKey=<회원의 apiKey>`로 바뀝니다. 비밀번호 비교 코드가 사라지고 "이 `apiKey`를 가진 회원이 있는가"만 확인합니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 015 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `MemberRepository.java`**
+
+```java
+ 8  public interface MemberRepository extends JpaRepository<Member, Integer> {
+ 9      Optional<Member> findByUsername(String username);
+10
+11      Optional<Member> findByApiKey(String apiKey);
+12  }
+```
+
+- **[11]** 메서드 이름만 선언하면 스프링 데이터 JPA가 이름(`findBy` + `ApiKey`)을 해석해 `apiKey` 컬럼으로 조회하는 쿼리를 만들어 줍니다. `findByUsername`과 같은 원리입니다. 14강에서 유니크로 설정했으니 결과는 0개 또는 1개이고, 그래서 `Optional<Member>`로 받습니다.
+
+**② `MemberService.java`**
+
+```java
+29      public Optional<Member> findByApiKey(String apiKey) {
+30          return memberRepository.findByApiKey(apiKey);
+31      }
+```
+
+- **[29~31]** 컨트롤러는 리포지터리를 직접 부르지 않고 서비스를 거치므로, 서비스에도 같은 메서드를 둡니다.
+
+**③ `ApiV1PostController.java`**
+
+```java
+22  @RestController
+23  @Validated
+...
+79      @PostMapping
+80      @Transactional
+81      @Operation(summary = "작성")
+82      public RsData<PostDto> write(
+83              @RequestBody @Valid PostWriteReqBody reqBody,
+84              @NotBlank @Size(min = 30, max = 50) String apiKey
+85      ) {
+86          Member actor = memberService.findByApiKey(apiKey).orElseThrow(() -> new ServiceException("401-1", "존재하지 않는 apiKey 입니다."));
+87
+88          Post post = postService.write(actor, reqBody.title, reqBody.content);
+```
+
+- **[84]** 매개변수 두 개(`username`, `password`)가 `apiKey` 하나로 바뀌었습니다. `@RequestParam`을 따로 붙이지 않아도 `String` 같은 단순 타입 매개변수는 **같은 이름의 쿼리 파라미터**(`?apiKey=...`)에서 값을 받습니다.
+  - `@NotBlank @Size(min = 30, max = 50)`: 클래스에 붙은 `@Validated`(**[23]**) 덕분에 메서드 매개변수도 검증됩니다. UUID는 36글자이므로 30~50글자 범위로 잡았습니다. 값이 없거나 길이가 맞지 않으면 `ConstraintViolationException`이 나고, 기존 `GlobalExceptionHandler`가 `400-1`로 응답합니다.
+- **[86]** `apiKey`로 회원을 찾고, 없으면 11강에서 만든 `ServiceException("401-1", ...)`을 던집니다. `GlobalExceptionHandler`가 `resultCode` 앞자리를 보고 **401** 상태로 응답합니다.
+  - 이전에는 `401-1`(없는 회원)과 `401-2`(비밀번호 불일치) 두 가지 실패가 있었지만, 이제 비밀번호를 받지 않으므로 비밀번호 비교 줄이 통째로 사라지고 `401-1` 하나만 남습니다.
+- **[88]** 찾은 회원(`actor`)을 작성자로 글을 저장하는 부분은 그대로입니다. 인증 방식만 바뀌었습니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 올바른 `apiKey` | `POST /api/v1/posts?apiKey=<user1의 apiKey>` + 제목·내용 | 201, `201-1`, `N번 글이 작성되었습니다.` |
+| 없는 `apiKey` (길이는 맞음) | `POST /api/v1/posts?apiKey=<아무 36글자 문자열>` | 401, `401-1`, `존재하지 않는 apiKey 입니다.` |
+| `apiKey` 없음 (본문은 올바름) | `POST /api/v1/posts` + 제목·내용 | 400, `400-1` (`apiKey` 검증 실패 메시지) |
+
+**④ `ApiV1PostControllerTest.java`**
+
+```java
+34      @Autowired
+35      private MemberService memberService;
+...
+41          Member actor = memberService.findByUsername("user1").get();
+42          String actorApiKey = actor.getApiKey();
+43
+44          ResultActions resultActions = mvc
+45                  .perform(
+46                          post("/api/v1/posts?apiKey=" + actorApiKey)
+```
+
+- **[34~35]** 테스트에서 회원을 조회하려고 `MemberService`를 주입받습니다.
+- **[41~42]** `apiKey`는 UUID라서 테스트 코드에 값을 미리 적어 둘 수 없습니다. 그래서 `BaseInitData`가 만든 샘플 회원 `user1`을 DB에서 찾아 그 회원의 `apiKey`를 꺼냅니다.
+- **[46]** 꺼낸 `apiKey`를 쿼리 파라미터로 붙여 요청합니다. 나머지 검증(201, `201-1`, 작성자 정보 등)은 이전과 같으므로, "`apiKey`로도 `user1`이 작성자인 글이 만들어진다"를 확인하는 테스트가 됩니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (14개)
