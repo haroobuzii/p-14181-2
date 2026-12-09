@@ -42,6 +42,7 @@
 | `007` | 글/댓글 테스트에 authorId, authorName, postId 검사 추가 (7강) |
 | `008` | 글 작성 시 username 파라미터로 작성자 지정 (9강) |
 | `009` | ConstraintViolationException을 400-1로 응답 (9강) |
+| `010` | 글 작성 시 password도 받아 비밀번호 확인 (10강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -736,5 +737,64 @@ REST API 강의(p-14172-2)의 68강 결과 코드를 그대로 가져옵니다. 
 |---|---|---|
 | username 없음 | `POST /api/v1/posts` + 제목/내용 | `400`, `400-1`, `username-NotBlank-...` |
 | username 너무 짧음 | `POST /api/v1/posts?username=a` + 제목/내용 | `400`, `400-1`, `username-Size-...` |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (14개)
+
+## 10강: 비밀번호까지 받아서 사칭 막기
+
+9강 방식은 `username`만 알면 누구든 그 회원인 척할 수 있었습니다. 10강에서는 글 작성 요청에 `password`도 받아서, 그 회원의 비밀번호와 일치할 때만 작성자로 인정합니다. 남의 비밀번호까지 알아야 하므로 사칭이 쉽지 않습니다. 커밋은 하나입니다.
+
+하지만 아직 남은 문제가 있습니다.
+
+- **오류 응답이 통일되지 않습니다.** username이 틀리면 `404-1` 응답이 오고, password가 틀리면 처리되지 않은 예외로 전혀 다른 모양의 오류가 옵니다. 이건 11강에서 고칩니다.
+- 매 요청마다 username과 password를 함께 보내야 합니다.
+- 그러려면 클라이언트(스마트폰, 웹브라우저)가 username과 password를 저장하고 있어야 합니다.
+
+### 커밋 010: 글 작성 시 `password`도 받아 비밀번호 확인 (10강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/post/post/controller/ApiV1PostController.java` | `write`가 `password` 파라미터도 받고, 회원의 비밀번호와 다르면 예외를 던짐 |
+| `src/test/java/com/back/domain/post/post/controller/ApiV1PostControllerTest.java` | 글 작성 테스트 요청에 `&password=1234` 추가 |
+
+username과 password가 모두 맞아야 글을 쓸 수 있습니다. 9강의 사칭 문제가 막힙니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 010 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1PostController.java`**
+
+```java
+81      public RsData<PostDto> write(
+82              @RequestBody @Valid PostWriteReqBody reqBody,
+83              @NotBlank @Size(min = 2, max = 30) String username,
+84              @NotBlank @Size(min = 2, max = 30) String password
+85      ) {
+86          Member actor = memberService.findByUsername(username).get();
+87          if (!actor.getPassword().equals(password)) throw new IllegalArgumentException("비밀번호가 일치하지 않습니다.");
+88
+89          Post post = postService.write(actor, reqBody.title, reqBody.content);
+```
+
+- **[84]** `username`과 같은 방식으로 `password`도 요청 파라미터로 받고 같은 검증 규칙을 붙입니다. 규칙을 어기면 9강에서 만든 `ConstraintViolationException` 처리로 `400-1` 응답이 나갑니다.
+- **[87]** 찾은 회원의 비밀번호(`getPassword()`, `Member`의 `@Getter`가 만든 메서드)와 받은 `password`를 비교합니다. 문자열 비교는 `==`가 아니라 `equals`로 합니다. 4강에서 본 것처럼 비밀번호는 암호화 없이 저장돼 있으므로 그대로 비교할 수 있습니다.
+  - 다르면 `IllegalArgumentException`을 던집니다. 그런데 `GlobalExceptionHandler`에는 이 예외를 처리하는 메서드가 없어서, 우리가 정한 `RsData` 형식이 아닌 응답이 나갑니다. username이 틀린 경우(**[86]** 의 `.get()` → `NoSuchElementException` → `404-1`)와 응답 모양이 달라지는 것이 노트에서 말한 "오류 메시지가 통일되지 않는" 문제입니다.
+
+**② `ApiV1PostControllerTest.java`**
+
+```java
+39                          post("/api/v1/posts?username=user1&password=1234")
+```
+
+- **[39]** 4강의 샘플 회원 비밀번호가 `1234`이므로 그 값을 함께 보냅니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 정상 | `POST /api/v1/posts?username=user1&password=1234` | `201-1`, 작성자 user1 |
+| 비밀번호 틀림 | `POST /api/v1/posts?username=user1&password=9999` | `IllegalArgumentException`이 처리되지 않아 `RsData`가 아닌 오류 응답 |
+| 없는 회원 | `POST /api/v1/posts?username=nobody&password=1234` | `404-1` 해당 데이터가 존재하지 않습니다. |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (14개)
