@@ -69,6 +69,7 @@
 | `034` | 남의 글 수정 테스트와 권한 메시지에 번호 추가 (38강) |
 | `035` | 남의 글 삭제 테스트 추가 (38강) |
 | `036` | 남의 댓글 수정 테스트 추가 (39강) |
+| `037` | 남의 댓글 삭제 테스트 추가 (39강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -2894,3 +2895,56 @@ RequestScope 빈과 싱글톤 빈을 비교하면 다음과 같습니다.
 - **[182~185]** `ApiV1PostCommentController.modify`에서 `postComment.checkActorCanModify(actor)`가 던진 `403-1`과 번호가 들어간 메시지를 확인합니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (21개)
+
+### 커밋 037: 남의 댓글 삭제 → `403-2` 테스트 추가 (39강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/post/postComment/controller/ApiV1PostCommentControllerTest.java` | `t7` "댓글 삭제, without permission" 추가 (기존 `t3` 앞에 빈 줄 하나도 추가) |
+
+테스트만 추가하는 커밋입니다. 036의 수정 테스트를 삭제에 적용합니다. 댓글 삭제도 36강 전에는 `403-1`을 썼는데, 이제 `403-2`를 확인합니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 다른 사람 댓글 삭제 | `DELETE /api/v1/posts/1/comments/1`, `user3`의 apiKey | 403, `{"resultCode":"403-2","msg":"1번 댓글 삭제 권한이 없습니다."}` |
+
+#### 코드 상세 설명
+
+> 줄 번호는 037 커밋(원본 태그 039-2) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1PostCommentControllerTest.java`**
+
+```java
+127     @Test
+128     @DisplayName("댓글 삭제, without permission")
+129     void t7() throws Exception {
+130         int postId = 1;
+131         int id = 1;
+132
+133         Member actor = memberService.findByUsername("user3").get();
+134         String actorApiKey = actor.getApiKey();
+135
+136         ResultActions resultActions = mvc
+137                 .perform(
+138                         delete("/api/v1/posts/%d/comments/%d".formatted(postId, id))
+139                                 .header("Authorization", "Bearer " + actorApiKey)
+140                 )
+141                 .andDo(print());
+142
+143         resultActions
+144                 .andExpect(handler().handlerType(ApiV1PostCommentController.class))
+145                 .andExpect(handler().methodName("delete"))
+146                 .andExpect(status().isForbidden())
+147                 .andExpect(jsonPath("$.resultCode").value("403-2"))
+148                 .andExpect(jsonPath("$.msg").value("%d번 댓글 삭제 권한이 없습니다.".formatted(id)));
+149     }
+```
+
+- **[130~134]** `t6`과 같이 `user1`의 1번 댓글에 `user3`으로 요청합니다.
+- **[138~139]** 삭제는 본문 없이 헤더만 보냅니다.
+- **[145~148]** `ApiV1PostCommentController.delete`의 `postComment.checkActorCanDelete(actor)`가 던진 403, `403-2`, `1번 댓글 삭제 권한이 없습니다.`를 확인합니다.
+- 테스트 메서드 이름 `t7`은 추가된 순서대로 붙인 번호라, 파일 안의 위치(삭제 테스트 `t3` 바로 뒤)와는 순서가 다릅니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (22개)
