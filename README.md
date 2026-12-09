@@ -48,6 +48,7 @@
 | `013` | ServiceException 응답 상태 코드를 resultCode에 맞춤 (11강) |
 | `014` | 회원에 apiKey 추가, username·apiKey 유니크 설정 (14강) |
 | `015` | 글 작성 시 username/password 대신 apiKey로 인증 (15강) |
+| `016` | 회원가입 테스트와 빈 ApiV1MemberController 추가 (18강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -1113,3 +1114,119 @@ username과 password가 모두 맞아야 글을 쓸 수 있습니다. 9강의 �
 - **[46]** 꺼낸 `apiKey`를 쿼리 파라미터로 붙여 요청합니다. 나머지 검증(201, `201-1`, 작성자 정보 등)은 이전과 같으므로, "`apiKey`로도 `user1`이 작성자인 글이 만들어진다"를 확인하는 테스트가 됩니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (14개)
+
+## 16강: `apiKey`도 탈취될 수 있다 (커밋 없음)
+
+- `apiKey` 방식으로 바꿨다고 해서 해커가 인증정보를 훔치기가 더 어려워지는 것은 아닙니다. 요청마다 실려 가고 클라이언트에 저장된다는 점은 `username`/`password` 때와 같습니다.
+- 달라지는 것은 **피해 규모**입니다. `apiKey`가 새어 나가면 그 서비스에서 내 행세를 당할 수는 있지만, 비밀번호 자체가 드러나는 것보다는 피해가 작습니다(15강 정리: "`apiKey`가 유출되는 것도 문제지만 `username`/`password`가 유출되는 것보다는 낫다"). 완벽한 해결이 아니라 "조금 더 나은" 방식이라는 점을 짚는 강입니다.
+
+## 17강: `apiKey`는 외울 수 없다 (커밋 없음)
+
+- 새로 생긴 문제: `username`/`password`와 달리 `apiKey`(UUID, 예: `3f2b...-...`)는 사람이 외워서 입력할 수 없습니다. 지금은 사용자가 자기 `apiKey`를 알아낼 방법도 없습니다.
+- 해결 방향: 외울 수 있는 `username`/`password`로 **로그인**하면 서버가 그 회원의 `apiKey`를 돌려주도록 구조를 바꿉니다. 클라이언트는 받은 `apiKey`를 저장해 두고 이후 요청에 씁니다.
+- 로그인을 만들려면 먼저 회원이 직접 가입할 수 있어야 하므로, 18강에서 회원가입부터 구현하고 20강에서 로그인을 구현합니다.
+
+## 18강: 로그인 전에 회원가입부터
+
+17강에서 정한 대로 `username`/`password`로 로그인하면 `apiKey`를 돌려주는 기능을 만들 차례입니다. 그런데 지금까지 회원은 `BaseInitData`가 만든 샘플 회원(`system`, `admin`, `user1`~`user3`)뿐이고, 사용자가 스스로 가입할 API가 없습니다. 그래서 로그인보다 **회원가입 API**(`POST /api/v1/members`)를 먼저 만듭니다.
+
+이 강은 커밋을 둘로 나눕니다. **테스트를 먼저 쓰고, 그 테스트를 통과시키는 구현을 나중에** 하는 순서입니다.
+
+- 016: 회원가입 API가 "어떤 요청을 받아 어떤 응답을 줘야 하는지"를 테스트로 먼저 적습니다. 컨트롤러는 껍데기만 있으므로 이 시점의 테스트는 실패합니다.
+- 017: 테스트가 요구한 그대로 요청 본문, 응답 DTO, `join` 메서드를 구현해서 테스트를 통과시킵니다.
+
+이렇게 하면 구현하기 전에 API의 모양(주소, 상태 코드, `resultCode`, 메시지, `data`에 들어갈 항목)을 먼저 확정하게 되고, 구현이 끝났는지는 테스트 통과 여부로 바로 판단할 수 있습니다.
+
+### 커밋 016: 회원가입 테스트와 빈 `ApiV1MemberController` 추가 (18강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/controller/ApiV1MemberController.java` | 새 파일. 회원 API 컨트롤러. 주소(`/api/v1/members`)와 `MemberService` 주입만 있고 메서드는 아직 없음 |
+| `src/test/java/com/back/domain/member/member/controller/ApiV1MemberControllerTest.java` | 새 파일. 회원가입 테스트 `t1` |
+
+**이 커밋의 회원가입 테스트는 실패하는 것이 정상입니다.** 컨트롤러에 회원가입을 처리할 메서드가 없어서 회원이 저장되지 않기 때문입니다. 다음 커밋(017)에서 구현해 통과시킵니다. 컨트롤러 껍데기를 미리 만든 것은 테스트가 `ApiV1MemberController.class`를 참조하므로, 클래스가 있어야 테스트가 **컴파일**되기 때문입니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 016 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1MemberController.java`**
+
+```java
+10  @RestController
+11  @RequestMapping("/api/v1/members")
+12  @RequiredArgsConstructor
+13  @Tag(name = "ApiV1MemberController", description = "API 회원 컨트롤러")
+14  public class ApiV1MemberController {
+15      private final MemberService memberService;
+16  }
+```
+
+- **[10]** `@RestController`: 메서드가 돌려주는 객체를 JSON으로 바꿔 응답하는 컨트롤러입니다. `ApiV1PostController`와 같습니다.
+- **[11]** 이 컨트롤러의 모든 API 주소 앞에 `/api/v1/members`가 붙습니다. 글(`/api/v1/posts`)과 같은 규칙으로 자원 이름을 복수형으로 씁니다.
+- **[12]** `@RequiredArgsConstructor`: Lombok이 `final` 필드를 받는 생성자를 만들어 주고, 스프링이 그 생성자로 `MemberService`를 주입합니다.
+- **[13]** `@Tag`: Swagger UI에서 이 컨트롤러의 API를 한 묶음으로 보여 줄 이름과 설명입니다.
+- **[15]** 회원가입에 쓸 `MemberService`를 미리 주입받아 둡니다. 메서드는 아직 없습니다.
+
+**② `ApiV1MemberControllerTest.java`**
+
+```java
+21  @ActiveProfiles("test")
+22  @SpringBootTest
+23  @AutoConfigureMockMvc
+24  @Transactional
+25  public class ApiV1MemberControllerTest {
+26      @Autowired
+27      private MemberService memberService;
+28      @Autowired
+29      private MockMvc mvc;
+30
+31      @Test
+32      @DisplayName("회원가입")
+33      void t1() throws Exception {
+34          ResultActions resultActions = mvc
+35                  .perform(
+36                          post("/api/v1/members")
+37                                  .contentType(MediaType.APPLICATION_JSON)
+38                                  .content("""
+39                                          {
+40                                              "username": "usernew",
+41                                              "password": "1234",
+42                                              "nickname": "무명"
+43                                          }
+44                                          """.stripIndent())
+45                  )
+46                  .andDo(print());
+47
+48          Member member = memberService.findByUsername("usernew").get();
+49
+50          resultActions
+51                  .andExpect(handler().handlerType(ApiV1MemberController.class))
+52                  .andExpect(handler().methodName("join"))
+53                  .andExpect(status().isCreated())
+54                  .andExpect(jsonPath("$.resultCode").value("201-1"))
+55                  .andExpect(jsonPath("$.msg").value("%s님 환영합니다. 회원가입이 완료되었습니다.".formatted(member.getName())))
+56                  .andExpect(jsonPath("$.data").exists())
+57                  .andExpect(jsonPath("$.data.id").value(member.getId()))
+58                  .andExpect(jsonPath("$.data.createDate").value(Matchers.startsWith(member.getCreateDate().toString().substring(0, 20))))
+59                  .andExpect(jsonPath("$.data.modifyDate").value(Matchers.startsWith(member.getModifyDate().toString().substring(0, 20))))
+60                  .andExpect(jsonPath("$.data.name").value(member.getName()));
+61      }
+```
+
+- **[21~24]** 글 테스트(`ApiV1PostControllerTest`)와 같은 설정입니다. `test` 프로필(메모리 H2 DB)로 스프링 앱 전체를 띄우고(`@SpringBootTest`), 실제 서버 없이 요청을 흉내 내는 `MockMvc`를 준비하며(`@AutoConfigureMockMvc`), 테스트가 끝나면 DB 변경을 되돌립니다(`@Transactional`). 되돌리기 때문에 `usernew`가 다른 테스트에 남지 않습니다.
+- **[36~44]** `POST /api/v1/members`에 `username`·`password`·`nickname`을 JSON 본문으로 보냅니다. 회원가입 API는 이 세 값을 받아야 한다는 뜻입니다.
+  - `"""..."""`는 여러 줄 문자열(텍스트 블록)이고, `stripIndent()`는 각 줄 앞의 공통 들여쓰기를 지웁니다.
+- **[46]** `print()`: 요청과 응답 내용을 콘솔에 출력해서 실패했을 때 원인을 보기 쉽게 합니다.
+- **[48]** 요청이 끝난 뒤 DB에서 `usernew`를 찾습니다. 가입에 성공했다면 있어야 하고, 이 회원의 값이 아래 응답 검증의 기준이 됩니다. 현재 커밋에서는 처리할 메서드가 없어 회원이 저장되지 않으므로 여기의 `.get()`이 빈 `Optional`에서 값을 꺼내려다 `NoSuchElementException`으로 실패합니다.
+- **[51~52]** 요청을 처리한 것이 `ApiV1MemberController`의 `join` 메서드여야 합니다. 메서드 이름까지 테스트가 정해 둡니다.
+- **[53~54]** 새 자원(회원)을 만들었으므로 HTTP 상태는 **201 Created**, `resultCode`는 `201-1`입니다. 글 작성과 같은 규칙입니다.
+- **[55]** 메시지는 `"<닉네임>님 환영합니다. 회원가입이 완료되었습니다."`입니다. `member.getName()`은 `nickname`을 돌려줍니다.
+- **[56~60]** `data`에는 가입한 회원 정보가 `id`, `createDate`, `modifyDate`, `name` 네 항목으로 들어가야 합니다. `username`, `password`, `apiKey`는 검증 대상이 아닙니다. 응답에 무엇을 담을지는 다음 커밋의 `MemberDto`가 정합니다.
+- **[58~59]** 날짜는 문자열 앞 20글자만 비교합니다(`Matchers.startsWith`). DB에 저장됐다 읽힌 값과 JSON으로 바뀐 값은 초 이하 자릿수가 다를 수 있어서, 글 테스트와 같은 방식으로 앞부분만 맞춥니다.
+
+**테스트 결과**: `./gradlew test` 15개 중 1개 실패
+
+- 실패: `ApiV1MemberControllerTest > 회원가입`
