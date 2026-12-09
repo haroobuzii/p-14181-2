@@ -38,6 +38,7 @@
 | `003` | Member 엔티티·리포지터리·서비스 추가, 샘플 회원 5명 생성 (4강) |
 | `004` | 글과 댓글에 작성자 추가, API 작성자는 임시로 user1 (5강) |
 | `005` | PostDto에 authorId, authorName 추가 (6강) |
+| `006` | PostCommentDto에 authorId, authorName, postId 추가 (6강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -436,6 +437,65 @@ REST API 강의(p-14172-2)의 68강 결과 코드를 그대로 가져옵니다. 
   "authorName": "유저1",
   "title": "제목 1",
   "content": "내용 1"
+}
+```
+
+**테스트 결과**: `./gradlew test` 전체 통과 (14개)
+
+### 커밋 006: `PostCommentDto`에 `authorId`·`authorName`·`postId` 추가 (6강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/post/postComment/dto/PostCommentDto.java` | `authorId`, `authorName`, `postId` 필드 추가 |
+
+댓글 응답에도 작성자 id·이름과, 어느 글에 달린 댓글인지(`postId`)가 함께 나갑니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 006 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `PostCommentDto.java`**
+
+```java
+ 7  public record PostCommentDto(
+ 8          int id,
+ 9          LocalDateTime createDate,
+10          LocalDateTime modifyDate,
+11          int authorId,
+12          String authorName,
+13          int postId,
+14          String content
+15  ) {
+16      public PostCommentDto(PostComment postComment) {
+17          this(
+18                  postComment.getId(),
+19                  postComment.getCreateDate(),
+20                  postComment.getModifyDate(),
+21                  postComment.getAuthor().getId(),
+22                  postComment.getAuthor().getName(),
+23                  postComment.getPost().getId(),
+24                  postComment.getContent()
+25          );
+26      }
+27  }
+```
+
+- **[11~12, 21~22]** 커밋 005의 `PostDto`와 같은 방식으로 작성자의 id와 이름만 담습니다.
+- **[13, 23]** `postId`: 댓글이 속한 글의 번호입니다. 여기서도 `Post` 객체 전체가 아니라 id 하나만 넣습니다. 글 전체를 넣으면 글의 제목·내용, 글 작성자 정보까지 딸려 나갑니다(8강에서 이런 "과한 DTO" 예시를 봅니다).
+
+응답 예시(4번 댓글, 8강 노트의 "적당한 DTO 결과"와 같은 모양)입니다.
+
+```json
+{
+  "id": 4,
+  "createDate": "...",
+  "modifyDate": "...",
+  "authorId": 5,
+  "authorName": "유저3",
+  "postId": 2,
+  "content": "댓글 2-1"
 }
 ```
 
