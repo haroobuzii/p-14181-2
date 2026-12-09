@@ -64,6 +64,7 @@
 | `029` | 컨트롤러의 인증 코드를 Rq.getActor()로 옮김 (33강) |
 | `030` | Rq에서 @RequestScope 제거, 싱글톤으로 변경 (35강) |
 | `031` | 글/댓글 권한 체크를 컨트롤러에서 엔티티 메서드로 이동 (36강) |
+| `032` | 인증 헤더 없는 글 쓰기 테스트와 401-1 메시지 변경 (37강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -2530,3 +2531,85 @@ RequestScope 빈과 싱글톤 빈을 비교하면 다음과 같습니다.
 - **[99]** 댓글 수정(`modify`). `403-1 댓글 수정 권한이 없습니다.`로 이전과 같습니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (16개)
+
+## 37강: 인증 정보 없이 글 쓰기 테스트
+
+36강에서 인증과 인가를 구분했으니, 37~39강에서는 **인증·인가가 실패하는 경우**를 테스트케이스로 하나씩 채웁니다. 지금까지의 테스트는 대부분 "정상 요청이 성공하는가"와 "입력값이 잘못되면 400이 나오는가"였습니다.
+
+강의에서는 권한 체크 테스트를 왜 꼼꼼히 만들어야 하는지 설명합니다. 유효성 체크는 `@Valid`, `@NotBlank` 같은 어노테이션이 해 주고, 이 어노테이션 자체에 버그가 있을 확률은 낮습니다. 반면 권한 체크는 개발자가 직접 코드로 쓰기 때문에 실수할 확률이 큽니다(실제로 36강 전까지 글 삭제가 `글 수정 권한이 없습니다.`를 내보내고 있었습니다). 그래서 권한 체크는 테스트로 촘촘히 막아 두는 것이 좋습니다.
+
+이번 강은 그 첫 번째로, `Authorization` 헤더 없이 글을 쓰면 `401-1 로그인 후 이용해주세요.`가 나오는지 확인합니다. 메시지도 사용자에게 보여 주기 좋은 문장으로 바꿉니다. 커밋은 032 하나입니다.
+
+### 커밋 032: 인증 헤더 없이 글 쓰기 → `401-1 로그인 후 이용해주세요.` 테스트 추가 (37강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/rq/Rq.java` | `Authorization` 헤더가 없을 때의 메시지를 `로그인 후 이용해주세요.`로 변경 |
+| `src/test/java/com/back/domain/post/post/controller/ApiV1PostControllerTest.java` | `t10` "글 쓰기, without authorization header" 추가 |
+
+로그인하지 않은 사용자가 글 쓰기를 요청하면 401로 막히는지를 테스트로 고정합니다. 이전 메시지 `Authorization 헤더가 존재하지 않습니다.`는 개발자 관점의 설명이라, 사용자가 무엇을 해야 하는지 알 수 있는 문장으로 바꿨습니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 인증 정보 없음 | `POST /api/v1/posts`, `Authorization` 헤더 없음 | 401, `{"resultCode":"401-1","msg":"로그인 후 이용해주세요."}` |
+
+#### 코드 상세 설명
+
+> 줄 번호는 032 커밋(원본 태그 037) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Rq.java`**
+
+```java
+16      public Member getActor() {
+17          String headerAuthorization = req.getHeader("Authorization");
+18
+19          if (headerAuthorization == null || headerAuthorization.isBlank())
+20              throw new ServiceException("401-1", "로그인 후 이용해주세요.");
+21
+22          if (!headerAuthorization.startsWith("Bearer "))
+23              throw new ServiceException("401-2", "Authorization 헤더가 Bearer 형식이 아닙니다.");
+...
+27          Member member = memberService
+28                  .findByApiKey(apiKey)
+29                  .orElseThrow(() -> new ServiceException("401-3", "API 키가 유효하지 않습니다."));
+```
+
+- **[19~20]** 헤더가 아예 없거나 빈 문자열이면 "로그인하지 않은 사용자"로 봅니다. 결과 코드는 그대로 `401-1`이고 메시지만 바뀌었습니다.
+- **[22~29]** 나머지 두 실패(`401-2` 형식 오류, `401-3` 잘못된 키)는 그대로입니다. 인증 실패는 이렇게 세 갈래이고, 38강에서 `401-3`도 테스트합니다.
+
+**② `ApiV1PostControllerTest.java`**
+
+```java
+166     @Test
+167     @DisplayName("글 쓰기, without authorization header")
+168     void t10() throws Exception {
+169         ResultActions resultActions = mvc
+170                 .perform(
+171                         post("/api/v1/posts")
+172                                 .contentType(MediaType.APPLICATION_JSON)
+173                                 .content("""
+174                                         {
+175                                             "title": "제목",
+176                                             "content": "내용"
+177                                         }
+178                                         """)
+179                 )
+180                 .andDo(print());
+181
+182         resultActions
+183                 .andExpect(handler().handlerType(ApiV1PostController.class))
+184                 .andExpect(handler().methodName("write"))
+185                 .andExpect(status().isUnauthorized())
+186                 .andExpect(jsonPath("$.resultCode").value("401-1"))
+187                 .andExpect(jsonPath("$.msg").value("로그인 후 이용해주세요."));
+188     }
+```
+
+- **[171~178]** 정상 글 쓰기 테스트와 같은 본문을 보내되, `.header("Authorization", ...)` 줄만 뺐습니다. 본문은 유효하므로, 실패한다면 원인은 인증뿐입니다.
+- **[183~184]** 요청이 `ApiV1PostController.write`까지 도달했는지 확인합니다. 아직 스프링 시큐리티 같은 필터가 없으므로, 인증 확인은 컨트롤러 안의 `rq.getActor()`에서 일어납니다.
+- **[185]** `isUnauthorized()`는 HTTP 401입니다. `RsData`가 결과 코드 `401-1`의 앞부분으로 상태 코드를 정하기 때문입니다.
+- **[186~187]** 응답 본문의 결과 코드와 바뀐 메시지를 확인합니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (17개)
