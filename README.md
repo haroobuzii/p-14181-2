@@ -70,6 +70,7 @@
 | `035` | 남의 글 삭제 테스트 추가 (38강) |
 | `036` | 남의 댓글 수정 테스트 추가 (39강) |
 | `037` | 남의 댓글 삭제 테스트 추가 (39강) |
+| `038` | 내 정보 API 테스트 추가 (40강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -2948,3 +2949,74 @@ RequestScope 빈과 싱글톤 빈을 비교하면 다음과 같습니다.
 - 테스트 메서드 이름 `t7`은 추가된 순서대로 붙인 번호라, 파일 안의 위치(삭제 테스트 `t3` 바로 뒤)와는 순서가 다릅니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (22개)
+
+## 40강: 내 정보 API
+
+로그인한 사용자가 자기 정보를 받아 오는 `GET /api/v1/members/me`를 만듭니다. 프론트엔드에서 "지금 로그인한 사람이 누구인지" 화면에 보여 줄 때 쓰는 API입니다. 지금까지 만든 `Rq.getActor()`가 요청 헤더의 API 키로 회원을 찾아 주므로, 컨트롤러는 그 회원을 `MemberDto`로 감싸 돌려주기만 하면 됩니다.
+
+18강부터 해 온 것처럼 테스트를 먼저 쓰고(038) 구현합니다(039). 로그인하지 않고 호출하면 `Rq.getActor()`가 `401-1 로그인 후 이용해주세요.`를 내고, 로그인한 상태면 회원 정보가 나옵니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 로그인 안 함 | `GET /api/v1/members/me`, 헤더 없음 | 401, `{"resultCode":"401-1","msg":"로그인 후 이용해주세요."}` |
+| 로그인 함 | `GET /api/v1/members/me`, `Authorization: Bearer <user1의 apiKey>` | 200, `{"resultCode":"200-1","msg":"유저1님의 정보입니다.","data":{"id":3,"createDate":"...","modifyDate":"...","name":"유저1"}}` |
+
+### 커밋 038: 내 정보 API 테스트 추가 (40강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/member/member/controller/ApiV1MemberControllerTest.java` | `t3` "내 정보" 추가, `get` 정적 import 추가 |
+
+구현 전에 테스트를 먼저 씁니다. 아직 `ApiV1MemberController`에 `me` 메서드와 `/me` 매핑이 없으므로, 이 커밋에서는 이 테스트가 실패합니다. 다음 커밋(039)에서 구현합니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 038 커밋(원본 태그 040) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1MemberControllerTest.java`**
+
+```java
+17  import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+...
+97      @Test
+98      @DisplayName("내 정보")
+99      void t3() throws Exception {
+100         Member actor = memberService.findByUsername("user1").get();
+101         String actorApiKey = actor.getApiKey();
+102
+103         ResultActions resultActions = mvc
+104                 .perform(
+105                         get("/api/v1/members/me")
+106                                 .header("Authorization", "Bearer " + actorApiKey)
+107                 )
+108                 .andDo(print());
+109
+110         Member member = memberService.findByUsername("user1").get();
+111
+112         resultActions
+113                 .andExpect(handler().handlerType(ApiV1MemberController.class))
+114                 .andExpect(handler().methodName("me"))
+115                 .andExpect(status().isOk())
+116                 .andExpect(jsonPath("$.resultCode").value("200-1"))
+117                 .andExpect(jsonPath("$.msg").value("%s님의 정보입니다.".formatted(member.getName())))
+118                 .andExpect(jsonPath("$.data").exists())
+119                 .andExpect(jsonPath("$.data.id").value(member.getId()))
+120                 .andExpect(jsonPath("$.data.createDate").value(Matchers.startsWith(member.getCreateDate().toString().substring(0, 20))))
+121                 .andExpect(jsonPath("$.data.modifyDate").value(Matchers.startsWith(member.getModifyDate().toString().substring(0, 20))))
+122                 .andExpect(jsonPath("$.data.name").value(member.getName()));
+123     }
+```
+
+- **[17]** 이 테스트 클래스는 지금까지 `post` 요청만 했으므로, GET 요청을 만드는 `MockMvcRequestBuilders.get`을 새로 import합니다.
+- **[100~101, 106]** `user1`의 API 키로 로그인한 상태를 흉내 냅니다.
+- **[105]** 요청에 회원 id가 없습니다. "나"가 누구인지는 URL이 아니라 `Authorization` 헤더로 서버가 알아냅니다.
+- **[110]** 기대값을 만들기 위해 `user1`을 다시 조회합니다.
+- **[113~114]** `ApiV1MemberController.me`가 처리해야 합니다.
+- **[116~117]** 결과 코드 `200-1`, 메시지 `유저1님의 정보입니다.`(`getName()`은 닉네임을 돌려줍니다).
+- **[118~122]** `data`가 `MemberDto` 모양(`id`, `createDate`, `modifyDate`, `name`)인지 확인합니다. 날짜는 앞 20글자만 비교하는데, 18강 회원가입 테스트와 같은 이유로 JSON으로 바뀌면서 소수점 아래 자릿수가 달라질 수 있기 때문입니다. `apiKey`는 확인하지 않습니다. `MemberDto`에는 `apiKey`가 없습니다.
+
+**테스트 결과**: `./gradlew test` 23개 중 1개 실패
+
+- 실패: `ApiV1MemberControllerTest > 내 정보`
