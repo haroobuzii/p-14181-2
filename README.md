@@ -67,6 +67,7 @@
 | `032` | 인증 헤더 없는 글 쓰기 테스트와 401-1 메시지 변경 (37강) |
 | `033` | 잘못된 API 키로 글 쓰기 테스트 추가 (38강) |
 | `034` | 남의 글 수정 테스트와 권한 메시지에 번호 추가 (38강) |
+| `035` | 남의 글 삭제 테스트 추가 (38강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -2760,3 +2761,55 @@ RequestScope 빈과 싱글톤 빈을 비교하면 다음과 같습니다.
 - **[273]** 테스트에서도 같은 `formatted(id)`로 기대 메시지 `1번 글 수정 권한이 없습니다.`를 만듭니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (19개)
+
+### 커밋 035: 남의 글 삭제 → `403-2` 테스트 추가 (38강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/post/post/controller/ApiV1PostControllerTest.java` | `t13` "글 삭제, without permission" 추가 |
+
+테스트만 추가하는 커밋입니다. 034의 수정 테스트와 같은 상황을 삭제에 적용합니다. 커밋 031(36강) 전에는 글 삭제 권한 오류가 `403-1 글 수정 권한이 없습니다.`로 나갔는데, 이 테스트가 이제 `403-2`와 삭제 메시지를 확인하므로 같은 실수가 다시 생기면 바로 드러납니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 다른 사람 글 삭제 | `DELETE /api/v1/posts/1`, `user3`의 apiKey | 403, `{"resultCode":"403-2","msg":"1번 글 삭제 권한이 없습니다."}` |
+
+#### 코드 상세 설명
+
+> 줄 번호는 035 커밋(원본 태그 038-3) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1PostControllerTest.java`**
+
+```java
+300     @Test
+301     @DisplayName("글 삭제, without permission")
+302     void t13() throws Exception {
+303         int id = 1;
+304
+305         Member actor = memberService.findByUsername("user3").get();
+306         String actorApiKey = actor.getApiKey();
+307
+308         ResultActions resultActions = mvc
+309                 .perform(
+310                         delete("/api/v1/posts/" + id)
+311                                 .header("Authorization", "Bearer " + actorApiKey)
+312                 )
+313                 .andDo(print());
+314
+315         resultActions
+316                 .andExpect(handler().handlerType(ApiV1PostController.class))
+317                 .andExpect(handler().methodName("delete"))
+318                 .andExpect(status().isForbidden())
+319                 .andExpect(jsonPath("$.resultCode").value("403-2"))
+320                 .andExpect(jsonPath("$.msg").value("%d번 글 삭제 권한이 없습니다.".formatted(id)));
+321     }
+```
+
+- **[303~306]** `t12`와 같이 `user1`의 1번 글에 `user3`의 API 키로 요청합니다.
+- **[310~311]** `DELETE`는 본문이 없으므로 헤더만 붙입니다.
+- **[317]** 컨트롤러의 `delete` 메서드가 처리했는지 확인합니다. 여기서 `post.checkActorCanDelete(actor)`가 예외를 던집니다.
+- **[318~320]** 403, `403-2`, `1번 글 삭제 권한이 없습니다.`를 확인합니다. 수정(`403-1`)과 결과 코드가 다른지까지 검사하는 셈입니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (20개)
