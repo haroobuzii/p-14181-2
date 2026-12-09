@@ -44,6 +44,7 @@
 | `009` | ConstraintViolationException을 400-1로 응답 (9강) |
 | `010` | 글 작성 시 password도 받아 비밀번호 확인 (10강) |
 | `011` | ServiceException 추가, 글 작성 인증 실패에 적용 (11강) |
+| `012` | GlobalExceptionHandler에 ServiceException 처리 추가 (11강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -860,5 +861,42 @@ username과 password가 모두 맞아야 글을 쓸 수 있습니다. 9강의 �
 
 - **[87]** `Optional.get()` 대신 `orElseThrow(...)`를 씁니다. 값이 없을 때 `NoSuchElementException`(→ `404-1` "해당 데이터가 존재하지 않습니다.") 대신 우리가 정한 예외를 던집니다. 회원이 없는 건 "글이 없다(404)"가 아니라 "신원 확인 실패"이므로 `401-1`로 구분합니다.
 - **[88]** 10강의 `IllegalArgumentException`을 `ServiceException("401-2", ...)`로 바꿉니다. 둘 다 `401`(인증 실패) 계열이고 뒤 번호로 원인을 구분합니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (14개)
+
+### 커밋 012: `GlobalExceptionHandler`에 `ServiceException` 처리 추가 (11강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/globalExceptionHandler/GlobalExceptionHandler.java` | `ServiceException`을 받아 `RsData` 본문으로 응답하는 메서드 추가 |
+
+이제 username이 틀려도, password가 틀려도 같은 `RsData` 모양(`resultCode` + `msg`)으로 응답합니다. 다만 HTTP 상태 코드는 모두 `400`으로 고정이라, 본문의 `resultCode`(`401-1`, `401-2`)와 맞지 않습니다. 이건 다음 커밋에서 고칩니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 012 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `GlobalExceptionHandler.java`**
+
+```java
+91      @ExceptionHandler(ServiceException.class)
+92      public ResponseEntity<RsData<Void>> handle(ServiceException ex) {
+93          return new ResponseEntity<>(
+94                  ex.getRsData(),
+95                  BAD_REQUEST
+96          );
+97      }
+```
+
+- **[91]** 컨트롤러(또는 그 안에서 부른 서비스)에서 `ServiceException`이 나오면 이 메서드가 응답을 만듭니다. 앞으로 다른 기능에서도 `ServiceException`만 던지면 같은 형식으로 응답하게 됩니다.
+- **[94]** 커밋 011에서 만든 `getRsData()`로 응답 본문을 만듭니다. 예외에 담긴 `resultCode`와 `msg`가 그대로 JSON이 됩니다.
+- **[95]** 상태 코드는 다른 핸들러들처럼 `ResponseEntity`에 직접 넣는데, 여기서는 `BAD_REQUEST`(400)로 고정했습니다. 그래서 본문은 `401-2`인데 상태는 `400`인 어긋남이 생깁니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 없는 회원 | `POST /api/v1/posts?username=nobody&password=1234` | 상태 `400`, `401-1` 존재하지 않는 회원입니다. |
+| 비밀번호 틀림 | `POST /api/v1/posts?username=user1&password=9999` | 상태 `400`, `401-2` 비밀번호가 일치하지 않습니다. |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (14개)
