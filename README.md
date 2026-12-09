@@ -40,6 +40,7 @@
 | `005` | PostDto에 authorId, authorName 추가 (6강) |
 | `006` | PostCommentDto에 authorId, authorName, postId 추가 (6강) |
 | `007` | 글/댓글 테스트에 authorId, authorName, postId 검사 추가 (7강) |
+| `008` | 글 작성 시 username 파라미터로 작성자 지정 (9강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -584,5 +585,91 @@ REST API 강의(p-14172-2)의 68강 결과 코드를 그대로 가져옵니다. 
 - **[56~58]** 댓글 단건조회(`t1`): 작성자 id·이름과 `postId`가 DB의 댓글과 같은지 확인합니다.
 - **[89~91]** 댓글 다건조회(`t2`): 1번 글의 댓글 목록을 순서대로 비교합니다. 5강 샘플 데이터에서 1번 글의 댓글은 user1, user1, user2가 썼으므로 작성자가 서로 다른 항목도 검사하게 됩니다.
 - **[171~173]** 댓글 작성(`t5`): **[160]** 에서 방금 단 댓글(목록의 마지막)을 꺼내 응답과 비교합니다. 응답이 `RsData`이므로 `$.data.` 아래를 봅니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (14개)
+
+## 8강: DTO에는 꼭 필요한 데이터만 (커밋 없음)
+
+6강에서 DTO에 `author` 객체 대신 `authorId`, `authorName`만 넣은 이유를 설명하는 강입니다. 원칙은 **최소 공개 원칙**: 응답에는 클라이언트에게 꼭 필요한 데이터만 담습니다.
+
+4번 댓글을 예로 들면, 적당한 DTO는 이렇습니다.
+
+```json
+{
+  "id": 4,
+  "createDate": "2025-07-03T12:27:54.653847",
+  "modifyDate": "2025-07-03T12:27:54.653847",
+  "authorId": 5,
+  "authorName": "유저3",
+  "postId": 2,
+  "content": "댓글 2-1"
+}
+```
+
+반면 엔티티 관계를 그대로 따라가면 `author`에는 작성자의 모든 정보가, `post`에는 글 전체와 그 글의 작성자 정보까지 중첩되어 나갑니다. 댓글 하나를 보여 주는 데 필요 없는 데이터가 대부분이고, 엔티티에 필드가 늘수록(예: 회원의 `username`, `password`) 의도하지 않은 정보까지 노출될 위험이 커집니다. 그래서 연관된 엔티티는 **id와 화면에 필요한 값 몇 개만 평평하게** 꺼내 담고, 더 필요하면 클라이언트가 그 id로 따로 조회하게 합니다.
+
+## 9강: 글 작성 시 username을 받아 작성자로 사용
+
+5강부터 API로 쓴 글은 누가 보내든 작성자가 user1이었습니다. 9강에서는 처음으로 **요청자가 자기가 누구인지 스프링부트에게 알려 주는** 방법을 씁니다. 가장 단순한 방법으로, 글 작성 요청에 `username` 파라미터를 붙이게 하고 그 회원을 작성자로 삼습니다. 4강의 비유로 말하면 `username`이 일종의 신분증 역할을 합니다.
+
+9강은 두 커밋으로 나뉩니다. 먼저 `username` 파라미터를 받고 검증 규칙을 붙이고(008), 그 검증이 실패했을 때 나오는 `ConstraintViolationException`을 다른 검증 오류와 같은 형식(`400-1`)으로 응답하게 합니다(009).
+
+다만 이 방식에는 큰 문제가 있습니다. **사칭이 가능합니다.** user2가 `username=user1`을 보내면 user1인 척 글을 쓸 수 있습니다. 이 문제는 10강에서 막습니다.
+
+### 커밋 008: 글 작성 시 `username` 파라미터로 작성자 지정 (9강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/post/post/controller/ApiV1PostController.java` | 클래스에 `@Validated` 추가, `write`가 `username` 파라미터를 받아 그 회원을 작성자로 사용 |
+| `src/test/java/com/back/domain/post/post/controller/ApiV1PostControllerTest.java` | 글 작성 테스트 요청에 `?username=user1` 추가 |
+
+이제 글 작성 요청에 `username`을 보내야 하고, 그 회원이 작성자가 됩니다. 댓글 작성은 아직 user1 고정 그대로입니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 008 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1PostController.java`**
+
+```java
+21  @RestController
+22  @Validated
+23  @RequestMapping("/api/v1/posts")
+...
+78      @PostMapping
+79      @Transactional
+80      @Operation(summary = "작성")
+81      public RsData<PostDto> write(
+82              @RequestBody @Valid PostWriteReqBody reqBody,
+83              @NotBlank @Size(min = 2, max = 30) String username
+84      ) {
+85          Member actor = memberService.findByUsername(username).get();
+86          Post post = postService.write(actor, reqBody.title, reqBody.content);
+```
+
+- **[83]** `String username`: 어노테이션 없이 단순 타입(String)을 파라미터로 두면 스프링은 이를 **요청 파라미터**(`@RequestParam`)로 해석합니다. 그래서 `POST /api/v1/posts?username=user1`의 `user1`이 여기로 들어옵니다. 본문(JSON)은 그대로 `reqBody`로 받습니다.
+- **[83]** `@NotBlank @Size(min = 2, max = 30)`: 비어 있거나 길이가 2~30자를 벗어나면 안 된다는 검증 규칙입니다.
+- **[22]** `@Validated`: **[83]** 처럼 메서드 파라미터에 직접 붙인 검증 어노테이션은 클래스에 `@Validated`가 있어야 동작합니다. 스프링이 이 컨트롤러를 프록시로 감싸 메서드 호출 전에 파라미터를 검사하고, 규칙을 어기면 `ConstraintViolationException`을 던집니다.
+  - 요청 본문 객체(`reqBody`)는 기존처럼 `@Valid`로 검증되고, 실패하면 `MethodArgumentNotValidException`이 납니다. 예외 종류가 다르므로 처리도 따로 필요합니다(커밋 009).
+- **[85]** 5강의 `findByUsername("user1")` 대신 받은 `username`으로 회원을 찾습니다. 없는 username이면 `.get()`에서 `NoSuchElementException`이 나고, 기존 `GlobalExceptionHandler`가 `404-1`("해당 데이터가 존재하지 않습니다.")로 응답합니다.
+
+**② `ApiV1PostControllerTest.java`**
+
+```java
+36      void t1() throws Exception {
+37          ResultActions resultActions = mvc
+38                  .perform(
+39                          post("/api/v1/posts?username=user1")
+```
+
+- **[39]** 글 작성 테스트에 `username=user1`을 붙였습니다. 이제 이 파라미터가 없으면 검증에 걸리므로 테스트 요청도 스펙에 맞춰야 합니다. 작성자 검사(`authorId`, `authorName`)는 7강에서 이미 DB의 글 작성자와 비교하도록 해 두었으므로 그대로 둡니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 정상 | `POST /api/v1/posts?username=user1` + 제목/내용 | `201-1`, 작성자 user1 |
+| 다른 회원으로 | `POST /api/v1/posts?username=user2` + 제목/내용 | `201-1`, 작성자 user2 (사칭 가능) |
+| 없는 회원 | `POST /api/v1/posts?username=nobody` | `404-1` 해당 데이터가 존재하지 않습니다. |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (14개)
