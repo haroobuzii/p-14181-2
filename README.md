@@ -52,6 +52,7 @@
 | `017` | 회원가입 API 구현, 응답용 MemberDto 추가 (18강) |
 | `018` | username 중복 체크를 MemberService.join으로 이동 (19강) |
 | `019` | 로그인 테스트 추가 (20강) |
+| `020` | 로그인 API 구현, 응답으로 회원 정보와 apiKey 반환 (20강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -1462,3 +1463,75 @@ username과 password가 모두 맞아야 글을 쓸 수 있습니다. 9강의 �
 **테스트 결과**: `./gradlew test` 16개 중 1개 실패
 
 - 실패: `ApiV1MemberControllerTest > 로그인`
+
+### 커밋 020: 로그인 API 구현, 응답으로 회원 정보와 `apiKey` 반환 (20강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/controller/ApiV1MemberController.java` | 요청 본문 `MemberLoginReqBody`, 응답 본문 `MemberLoginResBody`, 로그인 메서드 `login` 추가 |
+
+019에서 적어 둔 로그인 테스트가 요구하는 것(메서드 이름 `login`, 200, `200-1`, 환영 메시지, `data.item`과 `data.apiKey`)을 그대로 구현합니다. 테스트 코드는 바뀌지 않습니다. 이제 아이디·비밀번호로 로그인해서 자기 `apiKey`를 받고, 그 값으로 15강의 글 작성 API를 쓸 수 있습니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 020 커밋(원본 태그 020-2) 시점의 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**`ApiV1MemberController.java`**
+
+```java
+60      public record MemberLoginReqBody(
+61              @NotBlank
+62              @Size(min = 2, max = 30)
+63              String username,
+64              @NotBlank
+65              @Size(min = 2, max = 30)
+66              String password
+67      ) {
+68      }
+69
+70      public record MemberLoginResBody(
+71              MemberDto item,
+72              String apiKey
+73      ) {
+74      }
+75
+76      @PostMapping("/login")
+77      @Transactional(readOnly = true)
+78      public RsData<MemberLoginResBody> login(
+79              @RequestBody @Valid MemberLoginReqBody reqBody
+80      ) {
+81          Member member = memberService.findByUsername(reqBody.username())
+82                  .orElseThrow(() -> new ServiceException("401-1", "존재하지 않는 아이디입니다."));
+83
+84          if (!member.getPassword().equals(reqBody.password()))
+85              throw new ServiceException("401-2", "비밀번호가 일치하지 않습니다.");
+86
+87          return new RsData<>(
+88                  "200-1",
+89                  "%s님 환영합니다.".formatted(member.getName()),
+90                  new MemberLoginResBody(
+91                          new MemberDto(member),
+92                          member.getApiKey()
+93                  )
+94          );
+95      }
+```
+
+- **[60~68]** 로그인 요청 본문. 회원가입 본문(`MemberJoinReqBody`)에서 `nickname`만 뺀 모양이고, 검증 규칙(`@NotBlank`, 2~30글자)도 같습니다.
+- **[70~74]** 로그인 응답의 `data` 부분. `item`(회원 정보, 18강의 `MemberDto`)과 `apiKey` 두 필드를 가진 `record`입니다. 019 테스트의 `$.data.item.*`, `$.data.apiKey` 경로가 이 구조에서 나옵니다.
+  - `apiKey`를 `MemberDto`에 넣지 않고 따로 둔 덕분에, `MemberDto`를 쓰는 다른 응답(회원가입 등)에는 `apiKey`가 실리지 않습니다. `apiKey`는 본인이 로그인했을 때만 받습니다.
+- **[76]** `@PostMapping("/login")`: 클래스 주소와 합쳐 `POST /api/v1/members/login`입니다.
+- **[77]** `@Transactional(readOnly = true)`: 로그인은 조회만 하고 DB를 바꾸지 않으므로 읽기 전용 트랜잭션으로 둡니다.
+- **[81~82]** 아이디로 회원을 찾고, 없으면 `401-1`(`존재하지 않는 아이디입니다.`). `orElseThrow`는 `Optional`이 비어 있을 때 람다가 만든 예외를 던집니다.
+- **[84~85]** 비밀번호가 다르면 `401-2`(`비밀번호가 일치하지 않습니다.`). 14강까지 글 작성에서 하던 `username`/`password` 확인이 이제 로그인 한 곳으로 모였습니다. 두 경우 모두 `GlobalExceptionHandler`가 401로 응답하고, `resultCode` 뒷자리로 원인을 구분합니다(12강).
+- **[87~94]** 확인이 끝나면 `200-1`, 환영 메시지, 그리고 `MemberLoginResBody(회원 정보, apiKey)`를 돌려줍니다. `ResponseAspect`가 `resultCode` 앞자리를 보고 HTTP 상태를 200으로 맞춥니다.
+
+| 경우 | 요청 본문 (`POST /api/v1/members/login`) | 응답 |
+|---|---|---|
+| 성공 | `{"username": "user1", "password": "1234"}` | 200, `200-1`, `유저1님 환영합니다.`, `data.item`(회원 정보) + `data.apiKey` |
+| 없는 아이디 | `{"username": "nouser", "password": "1234"}` | 401, `401-1`, `존재하지 않는 아이디입니다.` |
+| 비밀번호 틀림 | `{"username": "user1", "password": "0000"}` | 401, `401-2`, `비밀번호가 일치하지 않습니다.` |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (16개)
