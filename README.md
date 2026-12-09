@@ -61,6 +61,7 @@
 | `026` | 댓글 수정·삭제에 인증 헤더와 작성자 권한 체크 추가 (30강) |
 | `027` | @RequestScope 빈 Rq 추가, 글 컨트롤러에 주입해 출력 (31강) |
 | `028` | 글 컨트롤러에서 Rq 확인용 출력 코드 제거 (32강) |
+| `029` | 컨트롤러의 인증 코드를 Rq.getActor()로 옮김 (33강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -2213,5 +2214,130 @@ RequestScope 빈과 싱글톤 빈을 비교하면 다음과 같습니다.
 - **[35~37]** `memberService`와 `rq`를 출력하던 두 줄이 빠지고, 다건 조회는 원래대로 글 목록만 돌려줍니다.
 
 32강에서 정리한 핵심은 코드가 아니라 동작 방식입니다. 컨트롤러의 `rq` 필드에는 진짜 `Rq`가 아니라 **프록시**가 들어 있고, `rq`를 쓸 때마다 프록시가 현재 요청의 진짜 `Rq`로 호출을 넘겨 줍니다. 같은 요청 안에서 여러 번 써도 `Rq` 객체는 하나이고, 새 요청이 와야 새 객체가 생깁니다(32강 설명 참고).
+
+**테스트 결과**: `./gradlew test` 전체 통과 (16개)
+
+## 33강: 컨트롤러의 인증 코드를 `Rq.getActor()`로 옮기기
+
+31·32강에서 `Rq`를 요청마다 따로 쓰이는 빈으로 준비했으니, 이제 실제로 중복 코드를 옮깁니다. 글/댓글 컨트롤러의 작성·수정·삭제 6개 메서드가 각자 하던 "`Authorization` 헤더 받기 → `Bearer ` 떼기 → `apiKey`로 회원 찾기"를 `Rq.getActor()` 한 메서드에 모으고, 컨트롤러는 `Member actor = rq.getActor();` 한 줄만 남깁니다.
+
+`Rq`는 헤더를 매개변수로 받는 대신 `HttpServletRequest`(현재 HTTP 요청 전체를 나타내는 서블릿 객체)를 주입받아 직접 꺼내 읽습니다. 커밋 하나(029)입니다.
+
+### 커밋 029: 컨트롤러의 인증 코드를 `Rq.getActor()`로 옮김 (33강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/rq/Rq.java` | `MemberService`, `HttpServletRequest`를 주입받고, `getActor()`가 `Authorization` 헤더를 읽어 회원을 찾아 돌려주도록 구현 |
+| `src/main/java/com/back/domain/post/post/controller/ApiV1PostController.java` | `MemberService` 대신 `Rq` 주입. `delete`·`write`·`modify`에서 헤더 매개변수와 인증 코드를 지우고 `rq.getActor()` 호출 |
+| `src/main/java/com/back/domain/post/postComment/controller/ApiV1PostCommentController.java` | 위와 같음(댓글의 `delete`·`modify`·`write`) |
+
+6개 메서드에 흩어져 있던 인증 코드를 `Rq` 한곳으로 모으는 리팩토링입니다. 정상 요청의 결과는 그대로이고, 테스트 코드는 바뀌지 않았습니다. 다만 인증 실패 응답이 바뀝니다. 헤더 누락이 25강의 `400-1` 대신 `401-1`이 되고, `Bearer` 형식이 아니면 `401-2`, 없는 `apiKey`면 `401-3`으로 나뉩니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 029 커밋(원본 태그 033) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Rq.java`**
+
+```java
+11  @Component
+12  @RequestScope
+13  @RequiredArgsConstructor
+14  public class Rq {
+15      private final MemberService memberService;
+16      private final HttpServletRequest req;
+17  
+18      public Member getActor() {
+19          String headerAuthorization = req.getHeader("Authorization");
+20  
+21          if (headerAuthorization == null || headerAuthorization.isBlank())
+22              throw new ServiceException("401-1", "Authorization 헤더가 존재하지 않습니다.");
+23  
+24          if (!headerAuthorization.startsWith("Bearer "))
+25              throw new ServiceException("401-2", "Authorization 헤더가 Bearer 형식이 아닙니다.");
+26  
+27          String apiKey = headerAuthorization.substring("Bearer ".length()).trim();
+28  
+29          Member member = memberService
+30                  .findByApiKey(apiKey)
+31                  .orElseThrow(() -> new ServiceException("401-3", "API 키가 유효하지 않습니다."));
+32  
+33          return member;
+34      }
+35  }
+```
+
+- **[13, 15~16]** `@RequiredArgsConstructor`로 생성자 주입을 받습니다. `Rq`도 스프링 빈이라 다른 빈을 주입받을 수 있습니다.
+  - `MemberService`: `apiKey`로 회원을 찾는 데 씁니다. 컨트롤러가 하던 일을 넘겨받았습니다.
+  - `HttpServletRequest`: 서블릿이 HTTP 요청 하나를 표현하는 객체입니다. 헤더, 파라미터, 주소 등 요청의 모든 정보를 꺼낼 수 있습니다. 컨트롤러처럼 `@RequestHeader`를 매개변수로 받을 수 없으니, 요청 객체를 직접 받아 필요한 헤더를 꺼냅니다.
+- **[19]** `req.getHeader("Authorization")`: `Authorization` 헤더 값을 읽습니다. 헤더가 없으면 `null`이 돌아옵니다(예외가 아님).
+- **[21~22]** 헤더가 없거나 공백뿐이면 `401-1`. `@RequestHeader`를 쓰던 때는 스프링이 `MissingRequestHeaderException`(25강, `400-1`)을 던졌지만, 이제 직접 검사하므로 인증 실패를 뜻하는 `401`로 응답합니다.
+- **[24~25]** 값이 `Bearer `로 시작하지 않으면 `401-2`. 이전의 `replace("Bearer ", "")`는 접두어가 없어도 그냥 넘어갔지만, 이제는 형식을 확인합니다.
+- **[27]** `substring("Bearer ".length())`로 앞의 7글자를 잘라 내고 `trim()`으로 앞뒤 공백을 없앱니다. `replace`와 달리 **맨 앞의** `Bearer `만 정확히 떼어 냅니다.
+- **[29~31]** `apiKey`로 회원을 찾고, 없으면 `401-3`.
+- **[11~12]** 아직 31강에서 붙인 `@RequestScope`가 그대로입니다(35강에서 뺍니다).
+
+**② `ApiV1PostController.java`**
+
+```java
+8   import com.back.global.rq.Rq;
+...
+28      private final PostService postService;
+29      private final Rq rq;
+...
+57      public RsData<Void> delete(@PathVariable int id) {
+58          Member actor = rq.getActor();
+...
+87      public RsData<PostDto> write(
+88              @RequestBody @Valid PostWriteReqBody reqBody
+89      ) {
+90          Member actor = rq.getActor();
+...
+115     public RsData<Void> modify(
+116             @PathVariable int id,
+117             @RequestBody @Valid PostModifyReqBody reqBody
+118     ) {
+119         Member actor = rq.getActor();
+...
+123         if (!actor.equals(post.getAuthor()))
+124             throw new ServiceException("403-1", "글 수정 권한이 없습니다.");
+```
+
+- **[29]** 컨트롤러가 더 이상 `MemberService`를 직접 쓰지 않으므로 그 필드와 import를 지우고 `Rq`를 주입받습니다. 32강에서 본 것처럼 이 `rq`는 프록시이고, 호출할 때마다 현재 요청의 `Rq`로 연결됩니다.
+- **[57~58], [87~90], [115~119]** 세 메서드 모두 `@RequestHeader("Authorization") String authorization` 매개변수와 `apiKey` 추출·회원 조회 두 줄이 사라지고 `Member actor = rq.getActor();` 한 줄로 바뀌었습니다. 컨트롤러는 "현재 회원을 달라"고만 하고, 어디서 어떻게 알아내는지는 `Rq`가 책임집니다.
+- **[123~124]** 권한 체크(인가)는 그대로 컨트롤러에 남습니다. `Rq`가 맡는 것은 인증(누구인가)까지입니다.
+
+**③ `ApiV1PostCommentController.java`**
+
+```java
+28      private final Rq rq;
+...
+60      public RsData<Void> delete(
+61              @PathVariable int postId,
+62              @PathVariable int id
+63      ) {
+64          Member actor = rq.getActor();
+...
+91      public RsData<Void> modify(
+...
+96          Member actor = rq.getActor();
+...
+123     public RsData<PostCommentDto> write(
+124             @PathVariable int postId,
+125             @Valid @RequestBody PostCommentWriteReqBody reqBody
+126     ) {
+127         Member actor = rq.getActor();
+```
+
+- **[28, 64, 96, 127]** 글 컨트롤러와 같은 방식입니다. `MemberService` 대신 `Rq`를 주입받고, 세 메서드가 `rq.getActor()`로 회원을 얻습니다. 댓글 수정·삭제의 작성자 비교는 그대로 남아 있습니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 정상 | `Authorization: Bearer {apiKey}` | 이전과 같음 |
+| 헤더 없음 | `Authorization` 헤더 없이 요청 | `401`, `401-1 Authorization 헤더가 존재하지 않습니다.` |
+| `Bearer` 형식 아님 | `Authorization: {apiKey}` | `401`, `401-2 Authorization 헤더가 Bearer 형식이 아닙니다.` |
+| 없는 apiKey | `Authorization: Bearer wrong` | `401`, `401-3 API 키가 유효하지 않습니다.` |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (16개)
