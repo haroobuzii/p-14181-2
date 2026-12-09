@@ -78,6 +78,7 @@
 | `043` | 로그인 테스트에 쿠키 path, HttpOnly 검사 추가 (49강) |
 | `044` | Rq.setCookie에서 path=/, HttpOnly 설정 (49강) |
 | `045` | apiKey 쿠키로 내 정보 조회하는 테스트 추가 (51강) |
+| `046` | Authorization 헤더가 없으면 apiKey 쿠키로 인증 (51강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -3521,3 +3522,66 @@ const response = await fetch("http://localhost:8080/api/v1/posts/1", {
 **테스트 결과**: `./gradlew test` 24개 중 1개 실패
 
 - 실패: `ApiV1MemberControllerTest > 내 정보, with apiKey Cookie`
+
+### 커밋 046: `getActor`가 Authorization 헤더가 없으면 apiKey 쿠키에서 인증 (51강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/rq/Rq.java` | `getActor`가 `Authorization` 헤더가 있으면 헤더에서, 없으면 `apiKey` 쿠키에서 apiKey를 얻도록 변경 |
+
+이제 서버는 헤더(앱)와 쿠키(웹) 둘 다에서 인증정보를 받습니다(47강). 045에서 추가한 쿠키 테스트를 통과시키는 커밋입니다. `getActor`를 쓰는 모든 API(글 쓰기·수정·삭제, 내 정보 등)가 한꺼번에 쿠키 인증을 지원하게 됩니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 046 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Rq.java`**
+
+```java
+12  import java.util.Arrays;
+...
+21      public Member getActor() {
+22          String apiKey;
+23
+24          String headerAuthorization = req.getHeader("Authorization");
+25
+26          if (headerAuthorization != null && !headerAuthorization.isBlank()) {
+27              if (!headerAuthorization.startsWith("Bearer "))
+28                  throw new ServiceException("401-2", "Authorization 헤더가 Bearer 형식이 아닙니다.");
+29
+30              apiKey = headerAuthorization.substring("Bearer ".length()).trim();
+31          } else {
+32              apiKey = req.getCookies() == null ?
+33                      "" :
+34                      Arrays.stream(req.getCookies())
+35                              .filter(cookie -> "apiKey".equals(cookie.getName()))
+36                              .map(Cookie::getValue)
+37                              .findFirst()
+38                              .orElse("");
+39          }
+40
+41          if (apiKey.isBlank())
+42              throw new ServiceException("401-1", "로그인 후 이용해주세요.");
+43
+44          Member member = memberService
+45                  .findByApiKey(apiKey)
+46                  .orElseThrow(() -> new ServiceException("401-3", "API 키가 유효하지 않습니다."));
+```
+
+- **[22]** 헤더에서 오든 쿠키에서 오든 결국 필요한 건 apiKey 하나입니다. 두 갈래에서 각각 값을 채울 변수를 먼저 선언합니다.
+- **[26~30]** **`Authorization` 헤더가 있으면** 이전과 똑같이 처리합니다. `Bearer `로 시작하지 않으면 `401-2`, 맞으면 뒷부분을 apiKey로 씁니다. 이전에는 헤더가 없으면 곧바로 `401-1`을 던졌는데, 이제는 조건을 뒤집어 "헤더가 있을 때"의 처리만 이 블록에 둡니다. 헤더가 쿠키보다 **우선**합니다.
+- **[31~39]** **헤더가 없으면 쿠키에서** 찾습니다.
+  - **[32~33]** `req.getCookies()`는 요청에 쿠키가 하나도 없으면 빈 배열이 아니라 **`null`** 을 돌려줍니다. 그대로 스트림을 만들면 `NullPointerException`이 나므로, `null`이면 빈 문자열로 둡니다.
+  - **[34~38]** 쿠키 배열을 스트림으로 바꿔(`Arrays.stream`) 이름이 `apiKey`인 쿠키만 남기고(`filter`), 그 값을 꺼내(`map(Cookie::getValue)`), 첫 번째 것을 고릅니다(`findFirst`). 없으면 `""`입니다. `"apiKey".equals(cookie.getName())`처럼 상수 쪽에서 `equals`를 부르면 이름이 `null`이어도 안전합니다.
+- **[41~42]** 헤더에도 쿠키에도 apiKey가 없으면 `401-1`입니다. 예전 "헤더 없음" 검사가 이 자리로 옮겨 온 것입니다.
+- **[44~46]** apiKey로 회원을 찾는 부분은 그대로입니다. 쿠키로 온 apiKey가 틀려도 `401-3`이 됩니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 헤더로 인증 (앱) | `GET /api/v1/members/me`, `Authorization: Bearer {apiKey}` | `200-1` 내 정보 |
+| 쿠키로 인증 (웹) | `GET /api/v1/members/me`, `Cookie: apiKey={apiKey}` | `200-1` 내 정보 |
+| 둘 다 없음 | `GET /api/v1/members/me` | `401-1` 로그인 후 이용해주세요. |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (24개)
