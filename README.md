@@ -77,6 +77,7 @@
 | `042` | 쿠키 생성 코드를 Rq.setCookie로 옮김 (48강) |
 | `043` | 로그인 테스트에 쿠키 path, HttpOnly 검사 추가 (49강) |
 | `044` | Rq.setCookie에서 path=/, HttpOnly 설정 (49강) |
+| `045` | apiKey 쿠키로 내 정보 조회하는 테스트 추가 (51강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -3446,3 +3447,77 @@ const response = await fetch("http://localhost:8080/api/v1/posts/1", {
 - **[42]** 설정을 마친 쿠키를 응답에 넣습니다. 로그인 응답 헤더는 `Set-Cookie: apiKey=...; Path=/; HttpOnly` 모양이 됩니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (23개)
+
+## 50강: 이제 모든 요청에 apiKey 쿠키가 따라간다 (커밋 없음)
+
+49강에서 apiKey 쿠키를 `path=/`로 만들었기 때문에, 한 번 로그인하고 나면 브라우저(또는 Postman)는 이 서버로 가는 **어떤 요청이든** `Cookie` 헤더에 apiKey를 실어 보냅니다. 글 목록 조회처럼 인증이 필요 없는 요청에도 마찬가지입니다.
+
+하지만 아직 서버는 이 쿠키를 쓰지 않습니다. 지금 `Rq.getActor`는 `Authorization` 헤더만 보기 때문에, 쿠키만 있고 헤더가 없으면 여전히 "로그인 후 이용해주세요."(`401-1`)가 됩니다. 쿠키에서 apiKey를 꺼내 인증하는 일은 51강에서 합니다.
+
+## 51강: 인증 시 Cookie 헤더에서도 apiKey 찾기
+
+50강까지 오면 브라우저는 모든 요청에 apiKey 쿠키를 보내지만, 서버의 `Rq.getActor`는 `Authorization` 헤더만 읽습니다. 47강의 결론대로 **헤더와 쿠키 둘 다**에서 인증정보를 받도록 `getActor`를 고칩니다. `Authorization` 헤더가 있으면 지금처럼 헤더를 쓰고(앱), 없으면 `apiKey` 쿠키에서 찾습니다(웹).
+
+51강은 커밋 두 개입니다. 쿠키만으로 "내 정보"(40강의 `GET /api/v1/members/me`)를 조회하는 테스트를 추가하고(045), `getActor`가 쿠키도 읽도록 구현합니다(046).
+
+### 커밋 045: apiKey 쿠키로 내 정보 조회하는 테스트 추가 (51강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/member/member/controller/ApiV1MemberControllerTest.java` | `t4` "내 정보, with apiKey Cookie" 추가. `Authorization` 헤더 없이 `apiKey` 쿠키만 보내도 내 정보가 조회되어야 한다 |
+
+`Rq.getActor`는 아직 `Authorization` 헤더만 읽으므로, 쿠키만 보낸 이 요청은 "로그인 후 이용해주세요."(`401-1`)가 되어 새 테스트가 실패합니다. 다음 커밋 046에서 통과시킵니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 045 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1MemberControllerTest.java`**
+
+```java
+107     @Test
+108     @DisplayName("내 정보")
+109     void t3() throws Exception {
+...
+113         ResultActions resultActions = mvc
+114                 .perform(
+115                         get("/api/v1/members/me")
+116                                 .header("Authorization", "Bearer " + actorApiKey)
+117                 )
+...
+135     @Test
+136     @DisplayName("내 정보, with apiKey Cookie")
+137     void t4() throws Exception {
+138         Member actor = memberService.findByUsername("user1").get();
+139         String actorApiKey = actor.getApiKey();
+140
+141         ResultActions resultActions = mvc
+142                 .perform(
+143                         get("/api/v1/members/me")
+144                                 .cookie(new Cookie("apiKey", actorApiKey))
+145                 )
+146                 .andDo(print());
+147
+148         Member member = memberService.findByUsername("user1").get();
+149
+150         resultActions
+151                 .andExpect(handler().handlerType(ApiV1MemberController.class))
+152                 .andExpect(handler().methodName("me"))
+153                 .andExpect(status().isOk())
+154                 .andExpect(jsonPath("$.resultCode").value("200-1"))
+155                 .andExpect(jsonPath("$.msg").value("%s님의 정보입니다.".formatted(member.getName())))
+...
+160                 .andExpect(jsonPath("$.data.name").value(member.getName()));
+161     }
+```
+
+- **[107~117]** 40강에서 만든 기존 "내 정보" 테스트 `t3`입니다. `Authorization: Bearer {apiKey}` 헤더로 인증합니다(앱 방식). 이 테스트는 그대로 두므로, 고친 뒤에도 **헤더 방식이 계속 동작하는지** 함께 확인됩니다.
+- **[138~139]** `user1`의 apiKey를 꺼냅니다. 로그인했다면 브라우저에 쿠키로 저장되어 있을 값입니다.
+- **[144]** `t3`과 유일하게 다른 줄입니다. 헤더 대신 `.cookie(new Cookie("apiKey", actorApiKey))`로 요청에 쿠키를 붙입니다. 브라우저가 로그인 후 저장한 apiKey 쿠키를 자동으로 실어 보내는 상황(웹 방식, 50강)을 흉내 낸 것입니다.
+- **[150~160]** 기대 응답은 `t3`과 완전히 같습니다. 인증정보를 어디에 담아 보내든 결과는 같아야 한다는 뜻입니다.
+
+**테스트 결과**: `./gradlew test` 24개 중 1개 실패
+
+- 실패: `ApiV1MemberControllerTest > 내 정보, with apiKey Cookie`
