@@ -68,6 +68,7 @@
 | `033` | 잘못된 API 키로 글 쓰기 테스트 추가 (38강) |
 | `034` | 남의 글 수정 테스트와 권한 메시지에 번호 추가 (38강) |
 | `035` | 남의 글 삭제 테스트 추가 (38강) |
+| `036` | 남의 댓글 수정 테스트 추가 (39강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -2813,3 +2814,83 @@ RequestScope 빈과 싱글톤 빈을 비교하면 다음과 같습니다.
 - **[318~320]** 403, `403-2`, `1번 글 삭제 권한이 없습니다.`를 확인합니다. 수정(`403-1`)과 결과 코드가 다른지까지 검사하는 셈입니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (20개)
+
+## 39강: 남의 댓글 수정/삭제 테스트
+
+38강에서 글에 대해 만든 "권한 없음" 테스트를 댓글에도 똑같이 만듭니다. 댓글 엔티티의 권한 메시지는 이미 38강(커밋 034)에서 `%d번 댓글 ... 권한이 없습니다.`로 바꿔 두었으므로, 이번 강은 테스트만 추가합니다. 테스트 데이터에서 1번 글의 1번 댓글(`댓글 1-1`)은 `user1`이 썼으므로, 여기에 `user3`으로 요청합니다.
+
+| 커밋 | 테스트 | 상황 | 기대 응답 |
+|---|---|---|---|
+| 036 | `t6` 댓글 수정, without permission | `user3`이 `user1`의 1번 댓글 수정 | 403, `403-1` `1번 댓글 수정 권한이 없습니다.` |
+| 037 | `t7` 댓글 삭제, without permission | `user3`이 `user1`의 1번 댓글 삭제 | 403, `403-2` `1번 댓글 삭제 권한이 없습니다.` |
+
+37~39강을 거치며 추가된 인증·인가 실패 테스트를 모으면 다음과 같습니다.
+
+| 강 | 대상 | 상황 | 응답 |
+|---|---|---|---|
+| 37 | 글 쓰기 | 인증 정보(헤더) 없음 | 401 `401-1` |
+| 38 | 글 쓰기 | 잘못된 apiKey | 401 `401-3` |
+| 38 | 글 수정 | 다른 사람 글 | 403 `403-1` |
+| 38 | 글 삭제 | 다른 사람 글 | 403 `403-2` |
+| 39 | 댓글 수정 | 다른 사람 댓글 | 403 `403-1` |
+| 39 | 댓글 삭제 | 다른 사람 댓글 | 403 `403-2` |
+
+### 커밋 036: 남의 댓글 수정 → `403-1` 테스트 추가 (39강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/post/postComment/controller/ApiV1PostCommentControllerTest.java` | `t6` "댓글 수정, without permission" 추가 |
+
+테스트만 추가하는 커밋입니다. 38강의 글 수정 테스트(`t12`)와 같은 구조로, 작성자가 아닌 사람이 댓글을 수정하면 403이 나오는지 확인합니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 다른 사람 댓글 수정 | `PUT /api/v1/posts/1/comments/1`, `user3`의 apiKey, 본문 `{"content":"내용 new"}` | 403, `{"resultCode":"403-1","msg":"1번 댓글 수정 권한이 없습니다."}` |
+
+#### 코드 상세 설명
+
+> 줄 번호는 036 커밋(원본 태그 039) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1PostCommentControllerTest.java`**
+
+```java
+158     @Test
+159     @DisplayName("댓글 수정, without permission")
+160     void t6() throws Exception {
+161         int postId = 1;
+162         int id = 1;
+163
+164         Member actor = memberService.findByUsername("user3").get();
+165         String actorApiKey = actor.getApiKey();
+166
+167         ResultActions resultActions = mvc
+168                 .perform(
+169                         put("/api/v1/posts/%d/comments/%d".formatted(postId, id))
+170                                 .header("Authorization", "Bearer " + actorApiKey)
+171                                 .contentType(MediaType.APPLICATION_JSON)
+172                                 .content("""
+173                                         {
+174                                             "content": "내용 new"
+175                                         }
+176                                         """)
+177                 )
+178                 .andDo(print());
+179
+180         resultActions
+181                 .andExpect(handler().handlerType(ApiV1PostCommentController.class))
+182                 .andExpect(handler().methodName("modify"))
+183                 .andExpect(status().isForbidden())
+184                 .andExpect(jsonPath("$.resultCode").value("403-1"))
+185                 .andExpect(jsonPath("$.msg").value("%d번 댓글 수정 권한이 없습니다.".formatted(id)));
+186     }
+```
+
+- **[161~162]** 댓글 URL에는 글 번호와 댓글 번호가 둘 다 필요합니다. 1번 글의 1번 댓글은 `user1`이 썼습니다.
+- **[164~165]** 작성자가 아닌 `user3`의 실제 API 키를 씁니다. 인증은 통과합니다.
+- **[169]** `"/api/v1/posts/%d/comments/%d".formatted(postId, id)`로 `/api/v1/posts/1/comments/1`을 만듭니다.
+- **[172~176]** 댓글 수정 본문은 `content` 하나이고, 2자 이상이라 유효성 검사는 통과합니다.
+- **[182~185]** `ApiV1PostCommentController.modify`에서 `postComment.checkActorCanModify(actor)`가 던진 `403-1`과 번호가 들어간 메시지를 확인합니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (21개)
