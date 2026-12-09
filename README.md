@@ -53,6 +53,7 @@
 | `018` | username 중복 체크를 MemberService.join으로 이동 (19강) |
 | `019` | 로그인 테스트 추가 (20강) |
 | `020` | 로그인 API 구현, 응답으로 회원 정보와 apiKey 반환 (20강) |
+| `021` | 글 작성 시 apiKey를 Authorization Bearer 헤더로 받음 (23강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -1533,5 +1534,123 @@ username과 password가 모두 맞아야 글을 쓸 수 있습니다. 9강의 �
 | 성공 | `{"username": "user1", "password": "1234"}` | 200, `200-1`, `유저1님 환영합니다.`, `data.item`(회원 정보) + `data.apiKey` |
 | 없는 아이디 | `{"username": "nouser", "password": "1234"}` | 401, `401-1`, `존재하지 않는 아이디입니다.` |
 | 비밀번호 틀림 | `{"username": "user1", "password": "0000"}` | 401, `401-2`, `비밀번호가 일치하지 않습니다.` |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (16개)
+
+## 21강: Postman 콜렉션 변수 `apiKey` (커밋 없음)
+
+20강에서 로그인하면 `apiKey`를 돌려받게 됐습니다. 21강은 코드 대신 Postman 쪽을 정리합니다. 요청마다 `apiKey` 값을 직접 붙여 넣는 대신 콜렉션 변수 하나에 담아 두고 모든 요청이 그 변수를 쓰게 합니다.
+
+1. 콜렉션 설정의 **Variables** 탭에서 변수 `apiKey`를 만듭니다.
+2. 모든 요청의 파라미터에 `?apiKey={{apiKey}}`를 붙입니다. `{{변수명}}`은 Postman이 요청을 보낼 때 변수 값으로 바꿔 줍니다.
+3. 다른 회원으로 바꾸려면 `로그인` 요청을 보낸 뒤 응답의 `apiKey` 값을 콜렉션 변수 `apiKey`에 **손으로** 붙여 넣어야 합니다. 이 수작업은 22강에서 자동화합니다.
+
+## 22강: 로그인하면 `apiKey` 변수가 자동으로 바뀌게 (커밋 없음)
+
+21강에서는 로그인 후 `apiKey`를 콜렉션 변수에 직접 옮겨 적어야 했습니다. 22강에서는 `로그인` 요청에 응답 후 실행되는 스크립트(Postman의 **Scripts > Post-response**)를 달아 이 일을 자동으로 처리합니다.
+
+1. `로그인` 요청의 Post-response 스크립트 칸에 아래 코드를 넣습니다.
+2. 이제 `로그인` 요청이 성공(200)할 때마다 응답의 `data.apiKey`가 콜렉션 변수 `apiKey`에 저장되고, 다른 요청들은 `{{apiKey}}`로 그 값을 바로 씁니다.
+
+```js
+// 200(OK)이 아니면 바로 종료
+if (pm.response.code !== 200) {
+  console.log(`응답 코드가 200이 아님: ${pm.response.code}`);
+  return;
+}
+
+// 200일 때만 apiKey 추출
+const apiKey = pm.response.json()?.data?.apiKey;
+
+if (!apiKey) {
+  console.warn("apiKey가 응답에 없습니다.");
+  return;
+}
+
+// 컬렉션 변수 저장
+pm.collectionVariables.set("apiKey", apiKey);
+console.log(`apiKey 교체 : ${apiKey}`);
+```
+
+- 로그인 실패(예: 비밀번호 틀림)면 응답 코드가 200이 아니므로 변수를 건드리지 않습니다. 기존 로그인 상태가 실패한 요청 때문에 지워지지 않게 하려는 것입니다.
+- `?.`(옵셔널 체이닝)은 `data`가 없을 때 오류 대신 `undefined`를 돌려줍니다.
+- `console.log` 출력은 Postman 하단의 Console 창에서 볼 수 있습니다.
+
+## 23강: 인증 정보는 `Authorization` 헤더에
+
+지금까지 글 작성 API는 `apiKey`를 `?apiKey=...` 쿼리 파라미터로 받았습니다. 하지만 API에서 인증 정보는 보통 HTTP **헤더**의 `Authorization` 키에 담습니다. 주소(URL)에 섞이지 않고, 요청 본문과도 분리되어 "이 요청을 누가 보냈는가"를 따로 전달하는 자리이기 때문입니다.
+
+HTTP 헤더는 일종의 해시맵입니다. `Content-Type: application/json`, `Authorization: Bearer token123`처럼 이름(키)과 값의 쌍으로 이루어지고, 이름은 대소문자를 구분하지 않습니다. 요청과 응답 모두에 붙으며 인증(`Authorization`, `Cookie`), 콘텐츠 정보(`Content-Type`), 캐싱(`Cache-Control`), CORS(`Access-Control-Allow-Origin`) 등 여러 용도로 씁니다. `X-`로 시작하는 커스텀 헤더를 직접 만들 수도 있습니다.
+
+값 앞의 **`Bearer`** 는 "소지자"라는 뜻입니다. 현금처럼, 이 토큰을 **가지고 있는 사람이면 누구든** 리소스에 접근할 수 있다는 의미의 인증 방식 이름입니다. 그래서 헤더 값은 `Bearer {apiKey}` 형태가 됩니다. 이 강은 커밋 하나(021)로 글 작성 API만 바꿉니다.
+
+### 커밋 021: 글 작성 시 `apiKey`를 `Authorization: Bearer` 헤더로 받음 (23강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/post/post/controller/ApiV1PostController.java` | `write`가 쿼리 파라미터 `apiKey` 대신 `Authorization` 헤더를 받고, 값에서 `Bearer `를 떼어 `apiKey`를 얻음 |
+| `src/test/java/com/back/domain/post/post/controller/ApiV1PostControllerTest.java` | 글 작성 테스트 4개(`t1`, `t7`, `t8`, `t9`)가 `?apiKey=` 대신 `Authorization` 헤더로 `apiKey`를 보냄 |
+
+인증 정보를 주소(`?apiKey=...`)가 아니라 HTTP 헤더 `Authorization: Bearer {apiKey}`로 받도록 바꿉니다. 회원을 찾고 글을 쓰는 이후 흐름은 그대로입니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 021 커밋(원본 태그 023) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1PostController.java`**
+
+```java
+79      @PostMapping
+80      @Transactional
+81      @Operation(summary = "작성")
+82      public RsData<PostDto> write(
+83              @RequestBody @Valid PostWriteReqBody reqBody,
+84              @NotBlank @Size(min = 30, max = 50) @RequestHeader("Authorization") String authorization
+85      ) {
+86          String apiKey = authorization.replace("Bearer ", "");
+87          Member actor = memberService.findByApiKey(apiKey).orElseThrow(() -> new ServiceException("401-1", "존재하지 않는 apiKey 입니다."));
+```
+
+- **[84]** 바뀌기 전에는 `String apiKey`를 `@RequestParam` 같은 바인딩 어노테이션 없이 받았기 때문에 스프링이 같은 이름의 쿼리 파라미터(`?apiKey=...`)에서 값을 채웠습니다. 이제는 `@RequestHeader("Authorization")`로 **요청 헤더 `Authorization`의 값**을 받습니다. `@RequestHeader`는 기본적으로 필수(`required = true`)라서 헤더가 없으면 예외가 납니다(25강에서 처리). 헤더가 선택이면 `required = false`, 기본값이 필요하면 `defaultValue`를 줄 수 있습니다.
+  - 매개변수 이름이 `authorization`으로 바뀐 것은 이제 받는 값이 `apiKey` 자체가 아니라 `"Bearer {apiKey}"` 문자열 전체이기 때문입니다.
+  - `@NotBlank @Size(min = 30, max = 50)` 검증은 그대로 남아 있습니다. `apiKey`(UUID 36자)에 `Bearer `(7자)가 붙어 43자가 되므로 이 범위 안에 들어옵니다.
+- **[86]** 헤더 값 `"Bearer 1234..."`에서 앞의 `"Bearer "`를 빈 문자열로 바꿔 `apiKey`만 남깁니다.
+- **[87]** 그 아래는 17강부터 쓰던 코드 그대로입니다. `apiKey`로 회원을 찾고, 없으면 `401-1`을 던집니다.
+
+**② `ApiV1PostControllerTest.java`**
+
+```java
+38      @Test
+39      @DisplayName("글 작성")
+40      void t1() throws Exception {
+41          Member actor = memberService.findByUsername("user1").get();
+42          String actorApiKey = actor.getApiKey();
+43  
+44          ResultActions resultActions = mvc
+45                  .perform(
+46                          post("/api/v1/posts")
+47                                  .header("Authorization", "Bearer " + actorApiKey)
+...
+75      @Test
+76      @DisplayName("글 작성, without title")
+77      void t7() throws Exception {
+78          Member actor = memberService.findByUsername("user1").get();
+79          String actorApiKey = actor.getApiKey();
+80  
+81          ResultActions resultActions = mvc
+82                  .perform(
+83                          post("/api/v1/posts")
+84                                  .header("Authorization", "Bearer " + actorApiKey)
+```
+
+- **[46~47]** `t1`은 주소에서 `?apiKey=`를 빼고, MockMvc의 `.header(이름, 값)`으로 `Authorization: Bearer {apiKey}` 헤더를 붙입니다. 검증하는 내용(201 응답, 작성된 글 정보)은 그대로입니다.
+- **[78~79, 84]** 제목/내용이 비었거나(`t7`, `t8`) JSON 문법이 틀린(`t9`) 경우의 테스트에는 원래 인증 정보가 없었습니다. 이제 이 테스트들도 `user1`의 `apiKey`를 꺼내 헤더에 넣습니다. 로그인한 회원이 정상적으로 요청했지만 **본문만 잘못된** 상황을 만들어, 기대하는 `400-1` 응답(본문 검증 실패 메시지)을 확인하도록 맞춘 것입니다. `t8`, `t9`도 같은 모양으로 바뀌었습니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 정상 | `POST /api/v1/posts` + `Authorization: Bearer {user1의 apiKey}` | `201`, `201-1` |
+| DB에 없는 apiKey | `Authorization: Bearer {형식만 맞는 다른 문자열}` | `401`, `401-1 존재하지 않는 apiKey 입니다.` |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (16개)
