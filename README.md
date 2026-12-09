@@ -75,6 +75,7 @@
 | `040` | 로그인 테스트에 apiKey 쿠키 검사 추가 (48강) |
 | `041` | 로그인 성공 시 HttpServletResponse로 apiKey 쿠키 생성 (48강) |
 | `042` | 쿠키 생성 코드를 Rq.setCookie로 옮김 (48강) |
+| `043` | 로그인 테스트에 쿠키 path, HttpOnly 검사 추가 (49강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -3368,3 +3369,46 @@ const response = await fetch("http://localhost:8080/api/v1/posts/1", {
 - 이 커밋에서 `Cookie`, `HttpServletResponse` import(11~12줄)는 지우지 않아 쓰이지 않은 채 남아 있습니다. 동작에는 영향이 없습니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (23개)
+
+## 49강: 쿠키에 `path=/`, `HttpOnly` 설정 추가
+
+48강에서 만든 apiKey 쿠키는 이름과 값만 정한 기본 쿠키였습니다. 46강에서 본 것처럼 apiKey는 XSS로 읽히지 않도록 **HttpOnly** 쿠키여야 합니다. 또 쿠키의 `path`를 정하지 않으면 브라우저는 쿠키를 만든 요청 주소(`/api/v1/members/login`)의 디렉터리 부분(`/api/v1/members`)을 경로로 삼아, 그 아래로 가는 요청에만 쿠키를 붙입니다. 글 API(`/api/v1/posts/...`) 같은 다른 경로에도 apiKey가 따라가게 하려면 `path`를 `/`로 정해야 합니다.
+
+실제로 로그인 요청을 보내면 응답 헤더에 `Set-Cookie`가 들어 있고, Postman에서는 응답의 `Cookies` 탭에서 그 요청이 만든 쿠키를, `Cookies` 버튼에서 현재 저장된 쿠키를 자세히 볼 수 있습니다(안 보이면 팝업을 닫았다가 다시 열기).
+
+49강은 커밋 두 개입니다. 테스트에 `path`와 `HttpOnly` 검사를 추가하고(043), `Rq.setCookie`에서 두 설정을 넣어 통과시킵니다(044).
+
+### 커밋 043: 로그인 테스트에 쿠키 `path`·`HttpOnly` 검사 추가 (49강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/member/member/controller/ApiV1MemberControllerTest.java` | 로그인 테스트의 쿠키 검사에 "경로는 `/`", "HttpOnly여야 한다" 두 줄 추가 |
+
+49강에서 쿠키에 넣을 두 속성을 먼저 테스트로 정합니다. `Rq.setCookie`는 아직 이 속성을 넣지 않으므로 이 시점에는 로그인 테스트가 실패하고, 다음 커밋 044에서 통과시킵니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 043 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1MemberControllerTest.java`**
+
+```java
+97                  .andExpect(
+98                          result -> {
+99                              Cookie apiKeyCookie = result.getResponse().getCookie("apiKey");
+100                             assertThat(apiKeyCookie.getValue()).isEqualTo(member.getApiKey());
+101                             assertThat(apiKeyCookie.getPath()).isEqualTo("/");
+102                             assertThat(apiKeyCookie.isHttpOnly()).isTrue();
+103                         }
+104                 );
+```
+
+- **[99~100]** 040에서 만든 검사입니다.
+- **[101]** 쿠키 경로가 `/`여야 합니다. 그래야 로그인 주소(`/api/v1/members/...`)뿐 아니라 `/api/v1/posts/...` 등 **사이트의 모든 경로**로 가는 요청에 apiKey 쿠키가 붙습니다.
+- **[102]** HttpOnly 쿠키여야 합니다. 46강에서 본 것처럼 자바스크립트로 읽을 수 없으므로, XSS 스크립트가 실행되어도 apiKey를 훔쳐 갈 수 없습니다.
+
+**테스트 결과**: `./gradlew test` 23개 중 1개 실패
+
+- 실패: `ApiV1MemberControllerTest > 로그인`
