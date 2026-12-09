@@ -49,6 +49,7 @@
 | `014` | 회원에 apiKey 추가, username·apiKey 유니크 설정 (14강) |
 | `015` | 글 작성 시 username/password 대신 apiKey로 인증 (15강) |
 | `016` | 회원가입 테스트와 빈 ApiV1MemberController 추가 (18강) |
+| `017` | 회원가입 API 구현, 응답용 MemberDto 추가 (18강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -1230,3 +1231,102 @@ username과 password가 모두 맞아야 글을 쓸 수 있습니다. 9강의 �
 **테스트 결과**: `./gradlew test` 15개 중 1개 실패
 
 - 실패: `ApiV1MemberControllerTest > 회원가입`
+
+### 커밋 017: 회원가입 API 구현, 응답용 `MemberDto` 추가 (18강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/dto/MemberDto.java` | 새 파일. 응답에 내보낼 회원 정보(`id`, `createDate`, `modifyDate`, `name`)만 담는 DTO |
+| `src/main/java/com/back/domain/member/member/controller/ApiV1MemberController.java` | 요청 본문 `MemberJoinReqBody`와 회원가입 메서드 `join` 추가 |
+
+016에서 적어 둔 회원가입 테스트가 요구하는 것(메서드 이름 `join`, 201, `201-1`, 환영 메시지, `data`의 네 항목)을 그대로 구현합니다. 테스트 쪽 코드는 바뀌지 않습니다. 이제 `POST /api/v1/members`로 누구나 가입할 수 있습니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 017 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `MemberDto.java`**
+
+```java
+ 7  public record MemberDto(
+ 8          int id,
+ 9          LocalDateTime createDate,
+10          LocalDateTime modifyDate,
+11          String name
+12  ) {
+13      public MemberDto(Member member) {
+14          this(
+15                  member.getId(),
+16                  member.getCreateDate(),
+17                  member.getModifyDate(),
+18                  member.getName()
+19          );
+20      }
+21  }
+```
+
+- **[7~12]** `PostDto`와 같은 방식의 `record`입니다. 응답 JSON에는 이 네 필드만 나갑니다.
+  - `Member` 엔티티를 그대로 응답하면 `username`, `password`, `apiKey`까지 JSON에 실립니다. 특히 `apiKey`는 15강부터 신분증 역할을 하므로 다른 사람에게 보이면 그 회원 행세를 할 수 있습니다. 그래서 **밖으로 내보낼 항목만 고른 DTO**를 따로 둡니다.
+- **[11]** 필드 이름은 `nickname`이 아니라 `name`입니다. `Member.getName()`이 닉네임을 돌려주는 것에 맞췄습니다.
+- **[13~20]** `Member`를 받아 필요한 값만 꺼내 위의 기본 생성자(`this(...)`)로 넘기는 생성자입니다. 컨트롤러에서 `new MemberDto(member)` 한 줄로 변환할 수 있습니다.
+
+**② `ApiV1MemberController.java`**
+
+```java
+28      public record MemberJoinReqBody(
+29              @NotBlank
+30              @Size(min = 2, max = 30)
+31              String username,
+32              @NotBlank
+33              @Size(min = 2, max = 30)
+34              String password,
+35              @NotBlank
+36              @Size(min = 2, max = 30)
+37              String nickname
+38      ) {
+39      }
+40
+41      @PostMapping
+42      @Transactional
+43      public RsData<MemberDto> join(
+44              @RequestBody @Valid MemberJoinReqBody reqBody
+45      ) {
+46          memberService.findByUsername(reqBody.username)
+47                  .ifPresent(_ -> {
+48                      throw new ServiceException("409-1", "이미 존재하는 아이디입니다.");
+49                  });
+50
+51          Member member = memberService.join(
+52                  reqBody.username(),
+53                  reqBody.password(),
+54                  reqBody.nickname()
+55          );
+56
+57          return new RsData<>(
+58                  "201-1",
+59                  "%s님 환영합니다. 회원가입이 완료되었습니다.".formatted(member.getName()),
+60                  new MemberDto(member)
+61          );
+62      }
+```
+
+- **[28~39]** 요청 본문(JSON)을 받을 `record`입니다. 글 작성의 `PostWriteReqBody`처럼 컨트롤러 안에 둡니다. 세 값 모두 비어 있으면 안 되고(`@NotBlank`) 2~30글자여야 합니다(`@Size`).
+- **[41]** `@PostMapping`: 주소를 적지 않았으므로 클래스 주소 그대로 `POST /api/v1/members`입니다.
+- **[42]** `@Transactional`: 아이디 중복 확인(조회)과 저장을 하나의 트랜잭션으로 묶습니다.
+- **[44]** `@RequestBody`는 JSON 본문을 `MemberJoinReqBody`로 바꾸고, `@Valid`는 [28~39]의 검증을 실행합니다. 검증에 걸리면 `MethodArgumentNotValidException`이 나고 `GlobalExceptionHandler`가 `400-1`로 응답합니다.
+- **[46~49]** **아이디 중복 확인.** 같은 `username`의 회원이 이미 있으면(`ifPresent`) `ServiceException("409-1", ...)`을 던집니다. `GlobalExceptionHandler`가 `resultCode` 앞자리를 보고 **409 Conflict**(이미 있는 자원과 충돌)로 응답합니다.
+  - 14강에서 `username`을 유니크로 설정했으므로 확인하지 않아도 DB가 중복 저장을 막기는 합니다. 하지만 그때는 DB 예외가 그대로 터져 사용자가 알아보기 어려운 응답이 나갑니다. 저장 전에 먼저 확인해서 의미가 분명한 코드와 메시지로 돌려주는 것입니다.
+  - `_`: 람다의 매개변수(찾은 회원)를 쓰지 않을 때 이름 대신 쓰는 **이름 없는 변수**입니다(Java 22부터).
+  - `reqBody.username`은 `record`의 필드에 직접 접근한 것입니다. `MemberJoinReqBody`가 이 컨트롤러 클래스 안에 있으므로 `private` 필드에도 접근할 수 있고, 아래 `reqBody.username()`(접근자 메서드)과 같은 값입니다.
+- **[51~55]** 기존 `MemberService.join`으로 회원을 저장합니다. `Member` 생성자가 `apiKey`도 함께 만들어 줍니다(14강).
+- **[57~61]** `201-1`, 환영 메시지, `MemberDto`를 담은 `RsData`를 돌려줍니다. `ResponseAspect`가 `resultCode` 앞자리를 보고 HTTP 상태를 201로 맞춥니다. 016 테스트가 기대한 응답 그대로입니다.
+
+| 경우 | 요청 본문 (`POST /api/v1/members`) | 응답 |
+|---|---|---|
+| 새 아이디 | `{"username": "usernew", "password": "1234", "nickname": "무명"}` | 201, `201-1`, `무명님 환영합니다. 회원가입이 완료되었습니다.`, `data`에 `id`·`createDate`·`modifyDate`·`name` |
+| 이미 있는 아이디 | `{"username": "user1", "password": "1234", "nickname": "중복"}` | 409, `409-1`, `이미 존재하는 아이디입니다.` |
+| 값이 너무 짧음 | `{"username": "a", "password": "1234", "nickname": "무명"}` | 400, `400-1` |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (15개)
