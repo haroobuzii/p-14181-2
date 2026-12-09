@@ -50,6 +50,7 @@
 | `015` | 글 작성 시 username/password 대신 apiKey로 인증 (15강) |
 | `016` | 회원가입 테스트와 빈 ApiV1MemberController 추가 (18강) |
 | `017` | 회원가입 API 구현, 응답용 MemberDto 추가 (18강) |
+| `018` | username 중복 체크를 MemberService.join으로 이동 (19강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -1328,5 +1329,65 @@ username과 password가 모두 맞아야 글을 쓸 수 있습니다. 9강의 �
 | 새 아이디 | `{"username": "usernew", "password": "1234", "nickname": "무명"}` | 201, `201-1`, `무명님 환영합니다. 회원가입이 완료되었습니다.`, `data`에 `id`·`createDate`·`modifyDate`·`name` |
 | 이미 있는 아이디 | `{"username": "user1", "password": "1234", "nickname": "중복"}` | 409, `409-1`, `이미 존재하는 아이디입니다.` |
 | 값이 너무 짧음 | `{"username": "a", "password": "1234", "nickname": "무명"}` | 400, `400-1` |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (15개)
+
+## 19강: 아이디 중복 체크를 서비스로
+
+18강에서 아이디 중복 체크를 컨트롤러의 `join` 안에 넣었습니다. 이 강에서는 그 코드를 `MemberService.join`으로 옮기는 **리팩토링**을 합니다. 응답은 그대로이고 코드의 위치만 바뀝니다.
+
+"같은 아이디로 두 번 가입할 수 없다"는 API만의 규칙이 아니라 **회원가입 자체의 규칙**입니다. `MemberService.join`은 컨트롤러뿐 아니라 `BaseInitData`(샘플 회원 생성)에서도 부릅니다. 규칙을 서비스에 두면 누가 `join`을 부르든 항상 지켜지고, 컨트롤러는 요청을 받아 서비스에 넘기고 응답을 만드는 일만 맡게 됩니다.
+
+### 커밋 018: `username` 중복 체크를 컨트롤러에서 `MemberService.join`으로 이동 (19강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/service/MemberService.java` | `join` 맨 앞에 아이디 중복 체크 추가, `ServiceException` import |
+| `src/main/java/com/back/domain/member/member/controller/ApiV1MemberController.java` | `join`에서 중복 체크 5줄 삭제 |
+
+동작은 그대로인 리팩토링입니다. 이미 있는 아이디로 가입하면 여전히 409, `409-1`, `이미 존재하는 아이디입니다.`가 나옵니다. 테스트 코드는 바뀌지 않으며, 016에서 추가한 회원가입 테스트가 리팩토링 뒤에도 그대로 통과하는지로 동작이 유지됐음을 확인합니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 018 커밋(원본 태그 019) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `MemberService.java`**
+
+```java
+ 5  import com.back.global.exception.ServiceException;
+...
+20      public Member join(String username, String password, String nickname) {
+21          findByUsername(username)
+22                  .ifPresent(_ -> {
+23                      throw new ServiceException("409-1", "이미 존재하는 아이디입니다.");
+24                  });
+25
+26          Member member = new Member(username, password, nickname);
+27
+28          return memberRepository.save(member);
+29      }
+```
+
+- **[21~24]** 017에서 컨트롤러에 있던 코드와 같습니다. 다만 컨트롤러에서는 `memberService.findByUsername(reqBody.username)`이었고, 여기서는 같은 클래스의 `findByUsername`을 바로 부르면서 `join`이 받은 매개변수 `username`을 넘깁니다.
+  - 서비스에서 던진 `ServiceException`도 컨트롤러를 거쳐 `GlobalExceptionHandler`까지 올라가므로 응답(409, `409-1`)은 이전과 같습니다.
+- **[26~28]** 중복이 없을 때만 여기까지 와서 회원을 만들고 저장합니다.
+
+**② `ApiV1MemberController.java`**
+
+```java
+43      public RsData<MemberDto> join(
+44              @RequestBody @Valid MemberJoinReqBody reqBody
+45      ) {
+46          Member member = memberService.join(
+47                  reqBody.username(),
+48                  reqBody.password(),
+49                  reqBody.nickname()
+50          );
+```
+
+- **[46]** 중복 체크가 빠지고 바로 `memberService.join`을 부릅니다. 컨트롤러에는 "본문을 받아 서비스에 넘기고, 결과를 `RsData`로 감싼다"만 남았습니다.
+- 이 커밋에서 컨트롤러는 더 이상 `ServiceException`을 쓰지 않지만 import 줄(**[7]**)은 남아 있습니다. 20강의 로그인 구현에서 다시 씁니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (15개)
