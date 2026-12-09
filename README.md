@@ -56,6 +56,7 @@
 | `021` | 글 작성 시 apiKey를 Authorization Bearer 헤더로 받음 (23강) |
 | `022` | Authorization 헤더 누락 예외를 400-1 응답으로 처리 (25강) |
 | `023` | 글 수정에 인증 헤더와 작성자 권한 체크 추가 (27강) |
+| `024` | 글 삭제에 인증 헤더와 작성자 권한 체크 추가 (28강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -1822,5 +1823,77 @@ HTTP 헤더는 일종의 해시맵입니다. `Content-Type: application/json`, `
 | 작성자가 수정 | `PUT /api/v1/posts/1` + 작성자의 apiKey | `200`, `200-1` |
 | 다른 회원이 수정 | `PUT /api/v1/posts/1` + 다른 회원의 apiKey | `403`, `403-1 글 수정 권한이 없습니다.` |
 | 없는 apiKey | 형식만 맞는 다른 문자열 | `401`, `401-1` |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (16개)
+
+## 28강: 글 삭제에도 권한 체크
+
+27강에서 글 수정에 넣은 "헤더로 인증 → 작성자인지 인가" 흐름을 글 삭제에도 똑같이 넣습니다. 이제 글 작성·수정·삭제가 모두 인증 정보를 요구합니다. 커밋 하나(024)입니다.
+
+### 커밋 024: 글 삭제에 인증 헤더와 작성자 권한 체크 추가 (28강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/post/post/controller/ApiV1PostController.java` | `delete`가 `Authorization` 헤더로 회원을 찾고, 작성자가 아니면 `403-1`을 던짐 |
+| `src/test/java/com/back/domain/post/post/controller/ApiV1PostControllerTest.java` | 글 삭제 테스트 `t3`가 1번 글 작성자의 `apiKey`를 헤더로 보냄 |
+
+27강의 글 수정과 같은 인증·인가 코드를 글 삭제에 넣습니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 024 커밋(원본 태그 028) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1PostController.java`**
+
+```java
+54      @DeleteMapping("/{id}")
+55      @Transactional
+56      @Operation(summary = "삭제")
+57      public RsData<Void> delete(
+58              @PathVariable int id,
+59              @NotBlank @Size(min = 30, max = 50) @RequestHeader("Authorization") String authorization
+60      ) {
+61          String apiKey = authorization.replace("Bearer ", "");
+62          Member actor = memberService.findByApiKey(apiKey).orElseThrow(() -> new ServiceException("401-1", "존재하지 않는 apiKey 입니다."));
+63  
+64          Post post = postService.findById(id).get();
+65  
+66          if (!actor.equals(post.getAuthor()))
+67              throw new ServiceException("403-1", "글 수정 권한이 없습니다.");
+68  
+69          postService.delete(post);
+```
+
+- **[57~60]** 원래 `delete(@PathVariable int id)` 한 줄이던 시그니처에 `Authorization` 헤더 매개변수가 추가되어 여러 줄로 바뀌었습니다.
+- **[61~62]** 인증: 헤더에서 `apiKey`를 꺼내 요청한 회원을 찾습니다. 27강과 같습니다.
+- **[66~67]** 인가: 요청한 회원이 글 작성자가 아니면 막습니다. 메시지가 `글 수정 권한이 없습니다.`인 것은 수정 쪽 코드를 그대로 가져왔기 때문이며, 이 커밋의 코드는 그 상태 그대로입니다(나중에 36강에서 삭제용 코드·메시지로 정리됩니다).
+- **[69]** 권한이 있을 때만 삭제합니다.
+
+**② `ApiV1PostControllerTest.java`**
+
+```java
+197     @Test
+198     @DisplayName("글 삭제")
+199     void t3() throws Exception {
+200         int id = 1;
+201         Post post = postService.findById(id).get();
+202         Member actor = post.getAuthor();
+203         String actorApiKey = actor.getApiKey();
+204 
+205         ResultActions resultActions = mvc
+206                 .perform(
+207                         delete("/api/v1/posts/" + id)
+208                                 .header("Authorization", "Bearer " + actorApiKey)
+209                 )
+```
+
+- **[201~203, 208]** 27강의 수정 테스트와 같이 1번 글의 작성자를 꺼내 그 `apiKey`로 삭제를 요청합니다. 기대 결과(`200`, `200-1`, `1번 글이 삭제되었습니다.`)는 그대로입니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 작성자가 삭제 | `DELETE /api/v1/posts/1` + 작성자의 apiKey | `200`, `200-1` |
+| 다른 회원이 삭제 | `DELETE /api/v1/posts/1` + 다른 회원의 apiKey | `403`, `403-1` |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (16개)
