@@ -51,6 +51,7 @@
 | `016` | 회원가입 테스트와 빈 ApiV1MemberController 추가 (18강) |
 | `017` | 회원가입 API 구현, 응답용 MemberDto 추가 (18강) |
 | `018` | username 중복 체크를 MemberService.join으로 이동 (19강) |
+| `019` | 로그인 테스트 추가 (20강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -1391,3 +1392,73 @@ username과 password가 모두 맞아야 글을 쓸 수 있습니다. 9강의 �
 - 이 커밋에서 컨트롤러는 더 이상 `ServiceException`을 쓰지 않지만 import 줄(**[7]**)은 남아 있습니다. 20강의 로그인 구현에서 다시 씁니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (15개)
+
+## 20강: 로그인
+
+17강에서 남겨 둔 문제(`apiKey`는 외울 수 없다)를 해결합니다. 외울 수 있는 `username`과 `password`를 `POST /api/v1/members/login`으로 보내면, 서버가 확인한 뒤 그 회원의 `apiKey`를 돌려줍니다. 클라이언트는 받은 `apiKey`를 저장해 두고 이후 글 작성 등의 요청에 씁니다. 아이디·비밀번호는 로그인할 때 한 번만 네트워크를 타고, 클라이언트에 저장할 필요도 없습니다.
+
+18강과 같은 흐름으로 커밋을 둘로 나눕니다.
+
+- 019: 로그인 API의 요청과 기대 응답을 테스트로 먼저 적습니다. 아직 `login` 메서드가 없으므로 이 테스트는 실패합니다.
+- 020: 요청·응답 본문 `record`와 `login` 메서드를 구현해 테스트를 통과시킵니다.
+
+### 커밋 019: 로그인 테스트 추가 (20강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/member/member/controller/ApiV1MemberControllerTest.java` | 로그인 테스트 `t2` 추가 |
+
+**이 커밋의 로그인 테스트(`t2`)는 실패하는 것이 정상입니다.** 컨트롤러에 `/api/v1/members/login`을 처리하는 `login` 메서드가 아직 없기 때문입니다. 18강의 016처럼 "로그인 API는 이렇게 동작해야 한다"를 먼저 정해 두고, 다음 커밋(020)에서 구현합니다. 이번에는 `ApiV1MemberController` 클래스가 이미 있으므로 테스트만 추가해도 컴파일은 됩니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 019 커밋(원본 태그 020) 시점의 테스트 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+```java
+63      @Test
+64      @DisplayName("로그인")
+65      void t2() throws Exception {
+66          ResultActions resultActions = mvc
+67                  .perform(
+68                          post("/api/v1/members/login")
+69                                  .contentType(MediaType.APPLICATION_JSON)
+70                                  .content("""
+71                                          {
+72                                              "username": "user1",
+73                                              "password": "1234"
+74                                          }
+75                                          """.stripIndent())
+76                  )
+77                  .andDo(print());
+78
+79          Member member = memberService.findByUsername("user1").get();
+80
+81          resultActions
+82                  .andExpect(handler().handlerType(ApiV1MemberController.class))
+83                  .andExpect(handler().methodName("login"))
+84                  .andExpect(status().isOk())
+85                  .andExpect(jsonPath("$.resultCode").value("200-1"))
+86                  .andExpect(jsonPath("$.msg").value("%s님 환영합니다.".formatted(member.getName())))
+87                  .andExpect(jsonPath("$.data").exists())
+88                  .andExpect(jsonPath("$.data.item").exists())
+89                  .andExpect(jsonPath("$.data.item.id").value(member.getId()))
+90                  .andExpect(jsonPath("$.data.item.createDate").value(Matchers.startsWith(member.getCreateDate().toString().substring(0, 20))))
+91                  .andExpect(jsonPath("$.data.item.modifyDate").value(Matchers.startsWith(member.getModifyDate().toString().substring(0, 20))))
+92                  .andExpect(jsonPath("$.data.item.name").value(member.getName()))
+93                  .andExpect(jsonPath("$.data.apiKey").value(member.getApiKey()));
+94      }
+```
+
+- **[68~75]** `POST /api/v1/members/login`에 아이디와 비밀번호를 JSON 본문으로 보냅니다. 로그인도 회원 API이므로 같은 컨트롤러 주소 아래에 `/login`을 붙입니다. `user1`/`1234`는 `BaseInitData`가 만든 샘플 회원입니다.
+  - 아이디·비밀번호를 쿼리 파라미터(`?username=...&password=...`)가 아니라 **요청 본문**에 담는다는 점도 테스트가 정해 둡니다.
+- **[79]** 비교 기준이 될 `user1`을 DB에서 꺼냅니다. 샘플 회원이라 이미 있으므로 여기서는 실패하지 않습니다. 대신 `login` 메서드가 없어서 처리 메서드 검증(**[82~83]**)부터 실패합니다.
+- **[83~85]** `login` 메서드가 처리해야 하고, 새로 만드는 자원이 없으므로 상태는 **200 OK**, `resultCode`는 `200-1`입니다.
+- **[86]** 메시지는 `"<닉네임>님 환영합니다."`입니다.
+- **[87~92]** `data` 안에 `item`이 있고, 그 안에 회원 정보(`id`, `createDate`, `modifyDate`, `name`)가 들어갑니다. 18강의 회원가입 응답에서 `data`에 바로 있던 네 항목이 여기서는 `data.item` 아래로 한 단계 들어간 모양입니다.
+- **[93]** **로그인의 핵심.** `data.apiKey`에 그 회원의 `apiKey`가 그대로 들어 있어야 합니다. 클라이언트는 이 값을 받아 두고 이후 요청에 씁니다. 회원 정보(`item`)와 `apiKey`를 나란히 두었기 때문에, 회원가입 응답처럼 `MemberDto` 자체에는 `apiKey`를 넣지 않아도 됩니다.
+
+**테스트 결과**: `./gradlew test` 16개 중 1개 실패
+
+- 실패: `ApiV1MemberControllerTest > 로그인`
