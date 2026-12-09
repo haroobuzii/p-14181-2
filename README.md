@@ -66,6 +66,7 @@
 | `031` | 글/댓글 권한 체크를 컨트롤러에서 엔티티 메서드로 이동 (36강) |
 | `032` | 인증 헤더 없는 글 쓰기 테스트와 401-1 메시지 변경 (37강) |
 | `033` | 잘못된 API 키로 글 쓰기 테스트 추가 (38강) |
+| `034` | 남의 글 수정 테스트와 권한 메시지에 번호 추가 (38강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -2672,3 +2673,90 @@ RequestScope 빈과 싱글톤 빈을 비교하면 다음과 같습니다.
 - **[210~212]** 상태 401과 결과 코드 `401-3`, 메시지를 확인합니다. 같은 401이라도 결과 코드 뒷자리로 "헤더 없음(1)"과 "키가 틀림(3)"을 구분할 수 있습니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (18개)
+
+### 커밋 034: 남의 글 수정 → `403-1` 테스트 추가, 권한 메시지에 번호 포함 (38강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/post/post/entity/Post.java` | 권한 없음 메시지를 `%d번 글 수정/삭제 권한이 없습니다.`로 변경 |
+| `src/main/java/com/back/domain/post/postComment/entity/PostComment.java` | 권한 없음 메시지를 `%d번 댓글 수정/삭제 권한이 없습니다.`로 변경 |
+| `src/test/java/com/back/domain/post/post/controller/ApiV1PostControllerTest.java` | `t12` "글 수정, without permission" 추가 |
+
+로그인은 했지만 **다른 사람의 글**을 수정하려 하면 403으로 막히는지 확인합니다. 테스트 데이터(`BaseInitData`)에서 1번 글은 `user1`이 썼으므로, `user3`의 API 키로 요청하면 인증은 통과하고 인가에서 걸립니다. 메시지에 몇 번 글인지 들어가도록 엔티티의 네 메시지(글 수정/삭제, 댓글 수정/삭제)를 한꺼번에 바꿨습니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 다른 사람 글 수정 | `PUT /api/v1/posts/1`, `user3`의 apiKey, 본문 `{"title":"제목 new","content":"내용 new"}` | 403, `{"resultCode":"403-1","msg":"1번 글 수정 권한이 없습니다."}` |
+
+#### 코드 상세 설명
+
+> 줄 번호는 034 커밋(원본 태그 038-2) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Post.java`**
+
+```java
+63      public void checkActorCanModify(Member actor) {
+64          if (!author.equals(actor))
+65              throw new ServiceException("403-1", "%d번 글 수정 권한이 없습니다.".formatted(getId()));
+66      }
+67
+68      public void checkActorCanDelete(Member actor) {
+69          if (!author.equals(actor))
+70              throw new ServiceException("403-2", "%d번 글 삭제 권한이 없습니다.".formatted(getId()));
+71      }
+```
+
+- **[65], [70]** `"...".formatted(값)`은 `String.format`과 같아서 `%d` 자리에 정수가 들어갑니다. `getId()`는 `BaseEntity`의 `@Getter`로 만들어진 id 조회 메서드입니다. 엔티티 안에서 자기 id를 쓰므로 컨트롤러에서 번호를 따로 넘길 필요가 없습니다.
+
+**② `PostComment.java`**
+
+```java
+34      public void checkActorCanModify(Member actor) {
+35          if (!author.equals(actor))
+36              throw new ServiceException("403-1", "%d번 댓글 수정 권한이 없습니다.".formatted(getId()));
+37      }
+38
+39      public void checkActorCanDelete(Member actor) {
+40          if (!author.equals(actor))
+41              throw new ServiceException("403-2", "%d번 댓글 삭제 권한이 없습니다.".formatted(getId()));
+42      }
+```
+
+- **[36], [41]** 댓글도 같은 방식입니다. 댓글 쪽 테스트는 39강에서 추가합니다.
+
+**③ `ApiV1PostControllerTest.java`**
+
+```java
+246     @Test
+247     @DisplayName("글 수정, without permission")
+248     void t12() throws Exception {
+249         int id = 1;
+250
+251         Member actor = memberService.findByUsername("user3").get();
+252         String actorApiKey = actor.getApiKey();
+253
+254         ResultActions resultActions = mvc
+255                 .perform(
+256                         put("/api/v1/posts/" + id)
+257                                 .header("Authorization", "Bearer " + actorApiKey)
+...
+266                 .andDo(print());
+267
+268         resultActions
+269                 .andExpect(handler().handlerType(ApiV1PostController.class))
+270                 .andExpect(handler().methodName("modify"))
+271                 .andExpect(status().isForbidden())
+272                 .andExpect(jsonPath("$.resultCode").value("403-1"))
+273                 .andExpect(jsonPath("$.msg").value("%d번 글 수정 권한이 없습니다.".formatted(id)));
+274     }
+```
+
+- **[249]** 1번 글은 `user1`의 글입니다.
+- **[251~252]** 작성자가 아닌 `user3`을 DB에서 꺼내 그 사람의 실제 API 키를 씁니다. 키가 진짜이므로 `Rq.getActor()`는 `user3`을 돌려줍니다(인증 성공).
+- **[256~257]** `user3`으로 1번 글 수정을 요청합니다. 본문은 유효하게 보내서 400이 아니라 권한 문제만 남게 했습니다.
+- **[271]** `isForbidden()`은 HTTP 403입니다. 컨트롤러의 `post.checkActorCanModify(actor)`에서 `user1 ≠ user3`이라 예외가 납니다.
+- **[273]** 테스트에서도 같은 `formatted(id)`로 기대 메시지 `1번 글 수정 권한이 없습니다.`를 만듭니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (19개)
