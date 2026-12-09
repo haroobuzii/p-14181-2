@@ -43,6 +43,7 @@
 | `008` | 글 작성 시 username 파라미터로 작성자 지정 (9강) |
 | `009` | ConstraintViolationException을 400-1로 응답 (9강) |
 | `010` | 글 작성 시 password도 받아 비밀번호 확인 (10강) |
+| `011` | ServiceException 추가, 글 작성 인증 실패에 적용 (11강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -796,5 +797,68 @@ username과 password가 모두 맞아야 글을 쓸 수 있습니다. 9강의 �
 | 정상 | `POST /api/v1/posts?username=user1&password=1234` | `201-1`, 작성자 user1 |
 | 비밀번호 틀림 | `POST /api/v1/posts?username=user1&password=9999` | `IllegalArgumentException`이 처리되지 않아 `RsData`가 아닌 오류 응답 |
 | 없는 회원 | `POST /api/v1/posts?username=nobody&password=1234` | `404-1` 해당 데이터가 존재하지 않습니다. |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (14개)
+
+## 11강: 오류 응답 통일, `ServiceException` 도입
+
+10강에서 사칭은 막았지만, username이 틀릴 때(`404-1`)와 password가 틀릴 때(처리되지 않은 `IllegalArgumentException`)의 오류 응답 모양이 서로 달랐습니다. 11강에서는 `resultCode`와 `msg`를 함께 담을 수 있는 예외 `ServiceException`을 만들어, 서비스 규칙을 어긴 경우를 모두 이 예외로 던지고 `RsData` 형식으로 응답하게 합니다.
+
+세 커밋으로 나뉩니다.
+
+- 커밋 011: `ServiceException`을 만들고 글 작성의 두 실패 경우(`401-1`, `401-2`)를 이 예외로 바꿉니다.
+- 커밋 012: `GlobalExceptionHandler`가 `ServiceException`을 받아 `RsData`로 응답합니다(상태 코드는 일단 400).
+- 커밋 013: `HttpServletResponse`로 상태 코드를 `resultCode`에 맞게(401) 직접 설정합니다.
+
+남은 문제는 두 가지입니다. 매 요청마다 username/password를 보내야 하고, 그러려면 클라이언트에 username/password가 저장돼 있어야 합니다.
+
+### 커밋 011: `ServiceException` 추가, 글 작성 인증 실패에 적용 (11강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/exception/ServiceException.java` | 새 파일. `resultCode`와 `msg`를 담는 런타임 예외 |
+| `src/main/java/com/back/domain/post/post/controller/ApiV1PostController.java` | 없는 회원은 `401-1`, 비밀번호 불일치는 `401-2`인 `ServiceException`을 던짐 |
+
+두 실패 경우가 같은 예외 타입, 같은 정보(`resultCode` + `msg`)로 정리됩니다. 다만 이 커밋에서는 아직 `ServiceException`을 처리하는 핸들러가 없으므로, 응답 모양은 다음 커밋에서 맞춥니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 011 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ServiceException.java`**
+
+```java
+ 5  public class ServiceException extends RuntimeException {
+ 6      private final String resultCode;
+ 7      private final String msg;
+ 8
+ 9      public ServiceException(String resultCode, String msg) {
+10          super(resultCode + " : " + msg);
+11          this.resultCode = resultCode;
+12          this.msg = msg;
+13      }
+14
+15      public RsData<Void> getRsData() {
+16          return new RsData<>(resultCode, msg, null);
+17      }
+18  }
+```
+
+- **[5]** `RuntimeException`을 상속하므로 언체크 예외입니다. 메서드에 `throws`를 적지 않아도 어디서든 던질 수 있습니다.
+- **[6~7]** 기존 예외(`IllegalArgumentException` 등)는 메시지 하나만 담을 수 있지만, 우리 API 응답(`RsData`)에는 `resultCode`와 `msg`가 둘 다 필요합니다. 그래서 두 값을 모두 담는 예외를 직접 만듭니다.
+- **[10]** 부모 생성자에도 `"401-2 : 비밀번호가 일치하지 않습니다."` 같은 메시지를 넘겨, 로그나 스택 트레이스에서 어떤 오류인지 바로 보이게 합니다.
+- **[15~17]** 예외가 가진 정보를 그대로 `RsData`로 바꿔 줍니다. 예외 핸들러가 이 메서드 하나로 응답 본문을 만들 수 있습니다(커밋 012). 오류 응답이라 `data`는 `null`입니다.
+
+**② `ApiV1PostController.java`**
+
+```java
+87          Member actor = memberService.findByUsername(username).orElseThrow(() -> new ServiceException("401-1", "존재하지 않는 회원입니다."));
+88          if (!actor.getPassword().equals(password)) throw new ServiceException("401-2", "비밀번호가 일치하지 않습니다.");
+```
+
+- **[87]** `Optional.get()` 대신 `orElseThrow(...)`를 씁니다. 값이 없을 때 `NoSuchElementException`(→ `404-1` "해당 데이터가 존재하지 않습니다.") 대신 우리가 정한 예외를 던집니다. 회원이 없는 건 "글이 없다(404)"가 아니라 "신원 확인 실패"이므로 `401-1`로 구분합니다.
+- **[88]** 10강의 `IllegalArgumentException`을 `ServiceException("401-2", ...)`로 바꿉니다. 둘 다 `401`(인증 실패) 계열이고 뒤 번호로 원인을 구분합니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (14개)
