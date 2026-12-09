@@ -46,6 +46,7 @@
 | `011` | ServiceException 추가, 글 작성 인증 실패에 적용 (11강) |
 | `012` | GlobalExceptionHandler에 ServiceException 처리 추가 (11강) |
 | `013` | ServiceException 응답 상태 코드를 resultCode에 맞춤 (11강) |
+| `014` | 회원에 apiKey 추가, username·apiKey 유니크 설정 (14강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -944,5 +945,72 @@ username과 password가 모두 맞아야 글을 쓸 수 있습니다. 9강의 �
 | 정상 | `POST /api/v1/posts?username=user1&password=1234` | 상태 `201`, `201-1` |
 | 없는 회원 | `POST /api/v1/posts?username=nobody&password=1234` | 상태 `401`, `401-1` 존재하지 않는 회원입니다. |
 | 비밀번호 틀림 | `POST /api/v1/posts?username=user1&password=9999` | 상태 `401`, `401-2` 비밀번호가 일치하지 않습니다. |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (14개)
+
+## 12강: `ServiceException`을 만든 이유 (커밋 없음)
+
+- 11강 전에는 비밀번호가 틀리면 `IllegalArgumentException("비밀번호가 일치하지 않습니다.")`를 던졌습니다. 자바 기본 예외는 **메시지 하나**만 담을 수 있어서, 응답에 넣을 `resultCode`(`401-2` 같은 값)를 함께 실어 보낼 방법이 없습니다.
+- `ServiceException`은 `resultCode`와 `msg`를 **둘 다** 필드로 가집니다. `getRsData()`로 곧바로 `RsData`를 만들 수 있으므로, 예외를 던진 곳에서 정한 코드와 메시지가 그대로 응답 JSON이 됩니다.
+- `GlobalExceptionHandler`는 이 `RsData`의 `statusCode`(`resultCode`의 `-` 앞 숫자)로 HTTP 상태 코드를 정합니다(011-3). 그래서 `401-1`(없는 회원)과 `401-2`(비밀번호 불일치)처럼 같은 401이면서도 원인을 구분해서 알려 줄 수 있습니다.
+
+## 13강: 지금까지 총정리 (커밋 없음)
+
+11강까지 사칭 문제와 오류 메시지 문제를 해결했습니다. 이 강에서는 남은 문제를 정리하고, 다음 방향(API KEY)을 정합니다.
+
+- **서버는 기억력이 없습니다.** 스프링부트 서버는 이전 요청을 기억하지 못하므로, 어떤 요청이 user1이 보낸 것인지 user2가 보낸 것인지 스스로 알 수 없습니다.
+- 그래서 **모든 요청에 "보낸 사람이 누구인지"에 대한 정보**가 들어 있어야 합니다. 이것을 **인증정보(신분증)** 라고 부릅니다. 지금까지는 `username`/`password`가 그 역할을 했습니다(글 작성 시 `?username=...&password=...`).
+- 사용자에게 글을 쓸 때마다 아이디와 비밀번호를 입력하라고 할 수는 없습니다. 따라서 로그인에 성공하면 사용자를 구분할 정보를 **클라이언트(앱, 브라우저)에 저장**해 두고, 이후 글 목록 조회·글 수정·글 삭제·댓글 삭제 같은 API를 부를 때마다 자동으로 포함시켜야 합니다.
+- 그런데 그 정보가 `username`/`password`라면 보안상 두 가지 문제가 있습니다.
+  1. 매 요청마다 개인정보(아이디·비밀번호)가 네트워크를 타고 전달됩니다.
+  2. 앱이 내 아이디·비밀번호를 저장하고 있어야 합니다.
+- 해결 방향: 인증정보로 `username`/`password` 대신 **API KEY**를 쓰기로 합니다. 14강에서 회원마다 `apiKey`를 만들고, 15강에서 글 작성 인증을 `apiKey`로 바꿉니다.
+
+## 14강: 회원에게 `apiKey` 부여
+
+13강에서 정한 대로 인증정보를 `username`/`password`에서 **API KEY**로 바꾸기 위한 준비 단계입니다. 회원마다 겹치지 않는 무작위 문자열 `apiKey`를 하나씩 만들어 저장합니다. `apiKey`로 회원을 찾고 글 작성에서 실제로 쓰는 것은 다음 강(15강)입니다.
+
+아이디(`username`)와 `apiKey`는 둘 다 "회원 한 명"을 가리키는 값이므로 DB에서 중복을 막도록 유니크 설정도 함께 합니다.
+
+### 커밋 014: 회원에 `apiKey` 추가, `username`·`apiKey` 유니크 설정 (14강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/entity/Member.java` | `apiKey` 필드 추가, 생성자에서 UUID로 값 생성. `username`·`apiKey`에 `@Column(unique = true)` |
+
+모든 회원이 가입하는 순간 자기만의 `apiKey`를 갖게 됩니다. 아직 이 값을 쓰는 곳은 없어서 API 동작은 그대로입니다(글 작성은 여전히 `username`/`password`).
+
+#### 코드 상세 설명
+
+> 줄 번호는 014 커밋 시점의 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**`Member.java`**
+
+```java
+ 9  import java.util.UUID;
+...
+14  public class Member extends BaseEntity {
+15      @Column(unique = true)
+16      private String username;
+17      private String password;
+18      private String nickname;
+19      @Column(unique = true)
+20      private String apiKey;
+21
+22      public Member(String username, String password, String nickname) {
+23          this.username = username;
+24          this.password = password;
+25          this.nickname = nickname;
+26          this.apiKey = UUID.randomUUID().toString();
+27      }
+```
+
+- **[15]** `@Column(unique = true)`: JPA가 테이블을 만들 때 이 컬럼에 **유니크 제약조건**을 겁니다. 같은 `username`을 가진 행이 두 개 저장되려 하면 DB가 거부합니다. 지금까지는 같은 아이디로 두 번 가입하는 것을 막는 장치가 전혀 없었습니다.
+- **[19~20]** 새 필드 `apiKey`. 이 값이 앞으로 회원의 **신분증** 역할을 합니다. 요청에 담긴 `apiKey`로 회원 한 명을 찾아야 하므로 역시 유니크여야 합니다.
+- **[26]** `UUID.randomUUID().toString()`: 자바 표준 라이브러리로 `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` 형태의 36글자 무작위 문자열을 만듭니다. 사실상 겹칠 일이 없고 추측하기도 어렵습니다. 생성자에서 만들기 때문에 `MemberService.join` → `new Member(...)`로 가입하는 모든 회원(`BaseInitData`의 샘플 회원 포함)이 자동으로 `apiKey`를 갖습니다. 별도 setter는 없습니다.
+
+> 참고: `application.yaml`은 `ddl-auto: update`이고 `BaseInitData.work1`은 회원이 이미 있으면 샘플 회원을 다시 만들지 않습니다. 그래서 이전 강에서 만들어진 `db_dev` 파일을 그대로 쓰면 기존 회원들의 `apiKey`는 비어 있습니다(`null`). 샘플 회원에 `apiKey`가 생기게 하려면 `db_dev` 파일을 지우고 다시 실행하세요. 테스트는 매번 새로 만드는 메모리 DB(`jdbc:h2:mem:db_test`)라서 상관없습니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (14개)
