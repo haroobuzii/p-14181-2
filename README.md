@@ -37,6 +37,7 @@
 | `002` | 기반 프로젝트(p-14172-2 `068`) 코드 가져오기 (2강) |
 | `003` | Member 엔티티·리포지터리·서비스 추가, 샘플 회원 5명 생성 (4강) |
 | `004` | 글과 댓글에 작성자 추가, API 작성자는 임시로 user1 (5강) |
+| `005` | PostDto에 authorId, authorName 추가 (6강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -344,5 +345,98 @@ REST API 강의(p-14172-2)의 68강 결과 코드를 그대로 가져옵니다. 
 
 - **[48~50]** 4강의 `work1`이 먼저 실행되어 회원이 이미 있으므로 여기서 찾을 수 있습니다.
 - **[52~60]** 샘플 글·댓글의 작성자를 골고루 나눴습니다. 글 1·2는 user1, 글 3은 user2가 썼고, 댓글은 user1·user2·user3이 나눠 씁니다. 강의 노트의 "샘플 데이터 생성 시 글과 댓글에 작성자를 적절히 지정"에 해당합니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (14개)
+
+## 6강: 응답 DTO에 작성자 정보 담기, Postman 컬렉션
+
+5강에서 글과 댓글이 작성자를 갖게 됐지만, API 응답(DTO)에는 아직 작성자가 보이지 않습니다. 클라이언트가 "누가 쓴 글인지" 보여 주려면 응답에 작성자 정보가 있어야 합니다. 그래서 6강은 DTO에 필드를 추가합니다.
+
+- 커밋 005: `PostDto`에 `authorId`, `authorName` 추가 (이름을 꺼낼 `Member.getName()`도 함께 추가)
+- 커밋 006: `PostCommentDto`에 `authorId`, `authorName`, `postId` 추가
+
+`author` 객체를 통째로 넣지 않고 **id와 이름 두 값만** 넣는 점이 핵심입니다. 이 이유는 8강에서 따로 다룹니다.
+
+### Postman 컬렉션 가져오기
+
+이 강에서 강사가 API를 직접 호출해 볼 수 있는 Postman 컬렉션(`p-14181-2`)을 제공합니다. Postman에서 **Import**로 강의 페이지의 JSON을 붙여 넣으면 됩니다. 구성은 다음과 같습니다.
+
+- **글**: 다건조회, 단건조회, 작성, 작성(제목 없이 / 잘못된 JSON), 수정, 삭제
+- **댓글**: 다건조회, 단건조회, 작성, 수정, 삭제
+- **회원**: 회원가입, 회원가입(중복 username), 로그인, 내 정보, 내 정보(쿠키). 이 API들은 아직 없고 뒤 강의에서 만듭니다. 미리 들어 있는 것입니다.
+- **컬렉션 변수**: `baseURL`(`http://localhost:8080`)과 `apiKey`(처음엔 빈 값). 모든 요청 주소가 `{{baseURL}}/api/v1/...` 형태라 서버 주소가 바뀌면 변수 하나만 고치면 됩니다.
+- **컬렉션 인증 설정**: Auth 타입이 `Bearer Token`이고 토큰 값이 `{{apiKey}}`입니다. 그래서 각 요청에 `Authorization: Bearer <apiKey>` 헤더가 자동으로 붙습니다("내 정보 with 쿠키"만 `No Auth`).
+- **로그인 요청의 Tests 스크립트**: 응답 코드가 200이면 응답 JSON의 `data.apiKey`를 꺼내 컬렉션 변수 `apiKey`에 저장합니다. 로그인 한 번이면 이후 요청에 그 키가 자동으로 실립니다.
+
+인증 헤더와 로그인 스크립트는 뒤에서 로그인·apiKey를 만들고 나서야 의미가 있습니다. 지금은 글·댓글 요청으로 응답에 `authorId`, `authorName`이 나오는지 확인하는 데 씁니다.
+
+### 커밋 005: `PostDto`에 `authorId`·`authorName` 추가 (6강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/entity/Member.java` | 닉네임을 돌려주는 `getName()` 추가 |
+| `src/main/java/com/back/domain/post/post/dto/PostDto.java` | `authorId`, `authorName` 필드 추가 |
+
+글 조회·작성 응답에 작성자의 id와 이름이 함께 나갑니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 005 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Member.java`**
+
+```java
+22      public String getName() {
+23          return nickname;
+24      }
+```
+
+- **[22~24]** `nickname`을 돌려주는 `getName()`입니다. `@Getter`가 이미 `getNickname()`을 만들어 주지만, 화면에 보여 줄 "이름"이라는 뜻으로 `getName()`을 따로 둡니다. DTO에서는 이 메서드로 `authorName`을 채웁니다.
+
+**② `PostDto.java`**
+
+```java
+ 7  public record PostDto(
+ 8          int id,
+ 9          LocalDateTime createDate,
+10          LocalDateTime modifyDate,
+11          int authorId,
+12          String authorName,
+13          String title,
+14          String content
+15  ) {
+16      public PostDto(Post post) {
+17          this(
+18                  post.getId(),
+19                  post.getCreateDate(),
+20                  post.getModifyDate(),
+21                  post.getAuthor().getId(),
+22                  post.getAuthor().getName(),
+23                  post.getTitle(),
+24                  post.getContent()
+25          );
+26      }
+27  }
+```
+
+- **[11~12]** 작성자 정보로 `authorId`와 `authorName` 두 값만 추가합니다. `Member author`를 통째로 넣으면 `username`, `password`까지 JSON에 실리므로, 필요한 값만 골라 평평하게 담습니다(8강의 최소 공개 원칙).
+- **[16~26]** `record`의 보조 생성자입니다. `Post`를 받아 필요한 값만 꺼내 정식 생성자(`this(...)`)에 넘깁니다. 필드 순서와 인자 순서가 같아야 합니다.
+- **[21~22]** 5강에서 추가한 `post.getAuthor()`로 작성자를 꺼내 id와 이름을 읽습니다.
+
+응답 예시(글 단건조회 `GET /api/v1/posts/1`)는 이런 모양이 됩니다.
+
+```json
+{
+  "id": 1,
+  "createDate": "...",
+  "modifyDate": "...",
+  "authorId": 3,
+  "authorName": "유저1",
+  "title": "제목 1",
+  "content": "내용 1"
+}
+```
 
 **테스트 결과**: `./gradlew test` 전체 통과 (14개)
