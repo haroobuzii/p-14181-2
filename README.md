@@ -62,6 +62,7 @@
 | `027` | @RequestScope 빈 Rq 추가, 글 컨트롤러에 주입해 출력 (31강) |
 | `028` | 글 컨트롤러에서 Rq 확인용 출력 코드 제거 (32강) |
 | `029` | 컨트롤러의 인증 코드를 Rq.getActor()로 옮김 (33강) |
+| `030` | Rq에서 @RequestScope 제거, 싱글톤으로 변경 (35강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -2339,5 +2340,76 @@ RequestScope 빈과 싱글톤 빈을 비교하면 다음과 같습니다.
 | 헤더 없음 | `Authorization` 헤더 없이 요청 | `401`, `401-1 Authorization 헤더가 존재하지 않습니다.` |
 | `Bearer` 형식 아님 | `Authorization: {apiKey}` | `401`, `401-2 Authorization 헤더가 Bearer 형식이 아닙니다.` |
 | 없는 apiKey | `Authorization: Bearer wrong` | `401`, `401-3 API 키가 유효하지 않습니다.` |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (16개)
+
+## 34강: `Rq`는 컨트롤러 중복 코드를 모아 두는 곳 (커밋 없음)
+
+33강에서 컨트롤러마다 반복되던 "헤더에서 `apiKey`를 꺼내 회원을 찾는" 코드를 `Rq.getActor()` 하나로 모았습니다. 34강은 `Rq`가 무엇인지 정리합니다.
+
+- `Rq`는 거창한 새 계층이 아니라, 단순히 **컨트롤러 수준에서 반복되는 코드를 모아 두는 클래스**입니다.
+- 지금 들어 있는 것은 "요청 헤더를 읽어 현재 요청한 회원을 찾는" `getActor()` 하나지만, 앞으로도 여러 컨트롤러가 똑같이 반복하는 요청 관련 코드가 생기면 이곳으로 옮깁니다.
+
+## 35강: 사실 `Rq`에 `@RequestScope`를 빼도 된다
+
+31강에서 `Rq`에 `@RequestScope`를 붙인 이유는 이랬습니다. `Rq`는 `HttpServletRequest`를 다뤄야 하고, `HttpServletRequest`는 **요청당 1개**만 존재하는 객체입니다. 그러니 `Rq`도 요청당 1개씩 만들면 각 `Rq`가 자기 요청의 `HttpServletRequest`를 들고 있어서 서로 섞이지 않습니다.
+
+그런데 `@RequestScope`를 빼서 `Rq`를 싱글톤(애플리케이션 전체에 1개)으로 만들어도 문제가 없습니다. 싱글톤 `Rq`의 필드 `private final HttpServletRequest req`에 들어오는 것이 특정 요청의 진짜 `HttpServletRequest`가 아니라 **프록시**이기 때문입니다. 32강에서 컨트롤러의 `rq` 필드가 프록시였던 것과 같은 원리입니다. `req.getHeader(...)`를 부를 때마다 프록시가 **지금 처리 중인 요청의 실제 `HttpServletRequest`** 에게 호출을 넘겨 줍니다.
+
+```text
+요청 1 처리 중: Rq → req(프록시) → 요청 1의 HttpServletRequest
+요청 2 처리 중: Rq → req(프록시) → 요청 2의 HttpServletRequest
+```
+
+강의에서는 이를 호텔에 비유합니다.
+
+- `HttpServletRequest`는 **손님의 카드키**입니다. 요청(손님) 하나가 들어올 때마다 카드키가 1장 발급됩니다.
+- `Rq`는 **호텔 직원**이고, 직원은 카드키를 딱 1장만 들 수 있습니다. 직원이 특정 손님의 **실물 카드키**를 들고 있는 구조라면 손님마다 전담 직원이 따로 있어야 합니다. 이것이 `@RequestScope`를 붙였던 처음 생각입니다.
+- 하지만 스프링이 싱글톤 `Rq` 직원에게 쥐여 주는 것은 실물 카드키가 아니라 **마법의 카드키**입니다. A 손님을 응대 중이면 A의 카드키처럼, B 손님을 응대 중이면 B의 카드키처럼 동작합니다. 그래서 직원이 1명이어도 카드키가 섞이지 않습니다.
+
+오히려 `@RequestScope`를 빼면 요청마다 `Rq` 객체를 만들지 않아도 되므로 더 좋습니다.
+
+단, 조건이 있습니다. 이것은 `Rq`가 `HttpServletRequest`를 **읽기만 하는 도우미**일 때의 이야기입니다. 만약 `Rq` 안에 `private Member loginMember;`처럼 **요청별 값을 필드에 직접 저장**한다면, 직원이 손님의 카드키나 개인정보를 자기 주머니에 넣어 두는 것과 같아서 다른 요청과 값이 섞일 수 있습니다. 그때는 `@RequestScope`가 맞습니다.
+
+| `Rq`가 하는 일 | 스코프 |
+|---|---|
+| `request`를 읽기만 함 | 싱글톤 가능 |
+| 요청별 값을 필드에 저장함 | `@RequestScope` 권장 |
+
+지금 `Rq`의 필드는 싱글톤 `MemberService`와 프록시 `HttpServletRequest` 둘뿐이고 요청별 값을 저장하지 않으므로 첫 번째 경우입니다. 커밋 하나(030)입니다.
+
+### 커밋 030: `Rq`에서 `@RequestScope` 제거 (35강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/rq/Rq.java` | `@RequestScope` 어노테이션과 import 삭제 |
+
+`Rq`를 요청마다 만드는 빈에서 **싱글톤** 빈으로 바꿉니다. 어노테이션 한 줄만 빠지고 동작은 그대로입니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 030 커밋(원본 태그 035) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Rq.java`**
+
+```java
+8   import org.springframework.stereotype.Component;
+9   
+10  @Component
+11  @RequiredArgsConstructor
+12  public class Rq {
+13      private final MemberService memberService;
+14      private final HttpServletRequest req;
+15  
+16      public Member getActor() {
+17          String headerAuthorization = req.getHeader("Authorization");
+```
+
+- **[10~11]** `@RequestScope`가 빠져 `@Component`만 남았습니다. 스코프를 따로 정하지 않으면 기본값인 싱글톤이므로, 이제 `Rq` 객체는 애플리케이션 전체에 하나만 만들어지고 모든 요청이 그 하나를 함께 씁니다. 컨트롤러에 들어가는 `rq`도 이제 프록시가 아니라 이 `Rq` 객체 자체입니다.
+- **[14]** 그래도 요청이 섞이지 않는 이유가 이 줄입니다. 싱글톤 `Rq`에 주입된 `req`는 특정 요청의 진짜 `HttpServletRequest`가 아니라 **프록시**이고, `req.getHeader(...)`를 부를 때마다 **지금 처리 중인 요청**의 실제 `HttpServletRequest`로 호출을 넘겨 줍니다. A 요청을 처리하는 중이면 A의 헤더를, B 요청 중이면 B의 헤더를 읽습니다(35강의 "마법의 카드키").
+- **[13~14]** `Rq`의 필드는 싱글톤 `MemberService`와 프록시 `req` 둘뿐이고, `getActor()`는 요청에서 값을 **읽기만** 할 뿐 결과를 필드에 저장하지 않습니다. 그래서 모든 요청이 `Rq` 하나를 공유해도 안전합니다. 만약 `private Member loginMember;`처럼 요청별 값을 필드에 담는다면 다시 `@RequestScope`가 필요합니다.
+- 요청마다 `Rq` 객체를 새로 만들지 않아도 되므로 오히려 더 좋습니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (16개)
