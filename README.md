@@ -89,6 +89,7 @@
 | `054` | 로그아웃 API와 Rq.deleteCookie 구현 (55강) |
 | `055` | SpringDocConfig에 @SecurityScheme 추가 (57강) |
 | `056` | 각 API 컨트롤러에 @SecurityRequirement 추가 (57강) |
+| `057` | Rq.deleteCookie가 setCookie를 재사용하도록 리팩토링 (59강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -4186,5 +4187,90 @@ OpenAPI 문서에 "이 API 서버는 `Authorization: Bearer ...` 방식으로 �
 ```
 
 - **[26]** 댓글 API에도 같은 설정을 붙입니다. 이것으로 `/api/v1/**`의 세 컨트롤러 모두 Authorize 값을 사용합니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (25개)
+
+## 58강: 글 쓰기에서 인증이 처리되는 시나리오 (커밋 없음)
+
+코드는 바꾸지 않고, 지금까지 만든 인증이 **글 작성 요청 하나에서 어떤 순서로 처리되는지** 정리합니다. 강의 노트에는 제목만 있어서, 아래 흐름은 57강 시점(056 커밋)의 코드를 따라 정리한 것입니다.
+
+**1. 클라이언트가 apiKey를 보내는 두 가지 경로**
+
+| 클라이언트 | apiKey를 실어 보내는 곳 | 준비 과정 |
+|---|---|---|
+| 웹(브라우저, Swagger UI 포함) | `Cookie: apiKey=...` | 로그인 응답의 `Set-Cookie`로 브라우저가 저장, 이후 자동 전송(48~51강, 56강) |
+| 앱, Postman, Swagger UI의 Authorize | `Authorization: Bearer ...` | 로그인 응답 본문의 `apiKey`를 클라이언트가 직접 보관해 헤더에 붙임(24강, 57강) |
+
+**2. 서버의 처리 순서**
+
+1. `POST /api/v1/posts` 요청이 `ApiV1PostController.write`로 들어옵니다. 요청 본문(`title`, `content`)은 `@Valid`로 먼저 검증됩니다.
+2. `write`는 가장 먼저 `rq.getActor()`를 불러 "지금 요청한 회원이 누구인지"를 묻습니다.
+3. `getActor`는 `Authorization` 헤더를 먼저 봅니다.
+   - 헤더가 있는데 `Bearer `로 시작하지 않으면 `401-2` "Authorization 헤더가 Bearer 형식이 아닙니다."
+   - `Bearer `로 시작하면 그 뒤의 문자열을 apiKey로 씁니다.
+4. 헤더가 없으면 `apiKey` 쿠키에서 값을 꺼냅니다.
+5. 두 곳 모두 없으면 `401-1` "로그인 후 이용해주세요."
+6. apiKey로 회원을 찾고(`findByApiKey`), 없으면 `401-3` "API 키가 유효하지 않습니다."
+7. 회원을 찾으면 그 회원(`actor`)을 작성자로 `postService.write(actor, title, content)`를 호출하고 `201-1` 응답을 돌려줍니다.
+
+실패하면 `getActor`가 `ServiceException`을 던지고, `GlobalExceptionHandler`가 결과 코드 앞의 숫자(401)를 HTTP 상태로 내려 줍니다(11강). 글 작성 코드 쪽에서는 `rq.getActor()` 한 줄만 쓰면 되고, apiKey가 헤더로 왔는지 쿠키로 왔는지는 신경 쓰지 않아도 됩니다. 47강에서 "둘 다 받자"고 정한 설계가 이렇게 한곳(`Rq`)에 모여 있습니다.
+
+## 59강: 쿠키 삭제 함수 리팩토링
+
+55강에서 만든 `Rq.deleteCookie`는 `setCookie`와 거의 같은 코드를 복사한 것이었습니다(이름·`path=/`·`HttpOnly` 설정이 같고 `Max-Age=0`만 다름). 이번 강에서는 "값이 비어 있는 쿠키를 설정하라 = 그 쿠키를 지워라"로 규칙을 정해 **`setCookie` 하나가 삭제까지 처리**하게 하고, `deleteCookie`는 `setCookie(name, null)`을 부르기만 하도록 줄입니다.
+
+이 과정에서 쿠키의 **만료 기간**을 정리합니다. 쿠키의 만료 기간은 크게 두 가지로 나뉩니다.
+
+| 구분 | 만료 시간 지정 | 언제 사라지나 | 주로 쓰는 곳 |
+|---|---|---|---|
+| **세션 쿠키(Session Cookie)** | 지정하지 않음 | 브라우저가 완전히 종료되면(모든 창이 닫히면) 자동 삭제 | 자동 로그인 기능이 없는 사이트의 로그인 |
+| **영구 쿠키(Persistent Cookie)** | `Max-Age`나 `Expires`로 명시 (예: `Max-Age=86400`이면 1일 뒤 만료) | 지정한 시간까지 유지, 브라우저를 껐다 켜도 남음 | 자동 로그인, 장바구니 등 오래 유지할 정보 |
+
+지금 로그인 때 만드는 apiKey 쿠키는 `Max-Age`를 지정하지 않으므로 세션 쿠키입니다. 로그아웃 때 보내는 `Max-Age=0`은 "만료 시간이 이미 됐다"는 뜻이라 브라우저가 바로 지웁니다.
+
+59강은 커밋 하나(057)입니다.
+
+### 커밋 057: `Rq.deleteCookie`가 `setCookie`를 재사용하도록 리팩토링 (59강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/rq/Rq.java` | `setCookie`가 값이 `null`이거나 비어 있으면 `Max-Age=0`을 설정하도록 변경, `deleteCookie`는 `setCookie(name, null)` 호출로 축소 |
+
+중복 코드를 없애는 리팩토링입니다. 로그인(`setCookie("apiKey", apiKey)`)과 로그아웃(`deleteCookie("apiKey")`)이 응답하는 쿠키는 이전과 같습니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 057 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Rq.java`**
+
+```java
+62      public void setCookie(String name, String value) {
+63          if (value == null) value = "";
+64
+65          Cookie cookie = new Cookie(name, value);
+66          cookie.setPath("/");
+67          cookie.setHttpOnly(true);
+68
+69          // 값이 없다면 해당 쿠키변수를 삭제하라는 뜻
+70          if (value.isBlank()) {
+71              cookie.setMaxAge(0);
+72          }
+73
+74          resp.addCookie(cookie);
+75      }
+76
+77      public void deleteCookie(String name) {
+78          setCookie(name, null);
+79      }
+```
+
+- **[63]** `null`이 들어오면 빈 문자열로 바꿉니다. 이렇게 해 두면 [70]의 `value.isBlank()`를 호출할 때 `NullPointerException`이 나지 않고, 쿠키 값도 55강과 같은 `""`가 됩니다.
+- **[65~67]** 쿠키를 만들고 `path=/`, `HttpOnly`를 거는 부분은 기존 `setCookie` 그대로입니다. 이제 이 세 줄이 한 곳에만 있습니다.
+- **[69~72]** 새 규칙입니다. 값이 비어 있으면(빈 문자열이나 공백뿐이면) `Max-Age=0`을 붙여 **삭제용 쿠키**로 만듭니다. 값이 있으면 `Max-Age`를 지정하지 않으므로 지금까지처럼 세션 쿠키가 됩니다.
+- **[77~79]** `deleteCookie`는 "값 없이 설정하기"로 한 줄이 됩니다. 55강 `deleteCookie`가 만들던 쿠키(값 `""`, `path=/`, `HttpOnly`, `Max-Age=0`)와 결과가 같으므로 로그아웃 테스트의 검사 항목이 그대로 맞습니다.
+- 쿠키 속성을 바꿀 일이 생겨도 이제 `setCookie` 한 곳만 고치면 되고, 로그인 쿠키와 삭제 쿠키의 속성이 어긋날 일이 없습니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (25개)
