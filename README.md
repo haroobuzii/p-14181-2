@@ -96,6 +96,7 @@
 | `060` | Ut.jwt.toString 유틸로 JWT 생성 (66강) |
 | `061` | AuthTokenService.genAccessToken 구현 (68강) |
 | `062` | 테스트에서 JWT 서명 검증 후 payload 추출 (69강) |
+| `063` | Ut.jwt.isValid로 JWT 유효성 검사 (70강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -4818,5 +4819,77 @@ JWT를 "만들기만 하고 출력해 보던" 테스트를 "만들고, 검증하
   - **[74]** `getPayload()`: 결과에서 내용 부분(`Claims`)을 꺼냅니다.
 - **[76]** `Claims`는 jjwt가 제공하는 타입이지만 `Map<String, Object>`처럼 쓸 수 있어서, `new LinkedHashMap<>(claims)`로 평범한 `Map`에 옮겨 담을 수 있습니다. `LinkedHashMap`은 넣은 순서를 유지하는 `Map`입니다.
 - **[78~79]** `containsAllEntriesOf(payload)`: "꺼낸 Map에 `payload`의 항목(`name=Paul`, `age=23`)이 **모두 들어 있는가**"를 봅니다. `isEqualTo`로 완전히 같은지 보지 않는 이유는, 꺼낸 Map에는 [62~63]에서 넣은 생성 시각(`iat`)과 만료 시각(`exp`)도 함께 들어 있기 때문입니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (29개)
+
+## 70강: `Ut.jwt.isValid(secret, jwtStr)` 구현
+
+69강에서 테스트 안에 직접 쓴 검증 코드를 66강의 `Ut.jwt.toString`처럼 유틸리티 함수로 옮깁니다. 65강에서 정한 설계대로 jjwt 라이브러리는 `Ut.jwt`만 직접 쓰고, 다른 코드는 `Ut.jwt`를 거칩니다. 첫 번째로 "이 JWT가 이 시크릿 키로 만든 유효한 토큰인가?"를 `true`/`false`로 돌려주는 `isValid`를 만듭니다.
+
+### 커밋 063: `Ut.jwt.isValid`로 JWT 유효성 검사 (70강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/standard/util/Ut.java` | `Ut.jwt.isValid(secret, jwtStr)` 추가. 파싱에 성공하면 `true`, 예외가 나면 `false` |
+| `src/test/java/com/back/domain/member/member/service/AuthTokenServiceTest.java` | `t3`(`Ut.jwt.toString`으로 생성)에 `Ut.jwt.isValid` 검사 추가. 기존 `System.out.println` 제거 |
+
+`Ut.jwt`로 JWT를 만들고(66강) 검증하는 것까지 한 쌍이 됩니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 063 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Ut.java`**
+
+```java
+ 8  import javax.crypto.SecretKey;
+...
+39          public static boolean isValid(String secret, String jwtStr) {
+40              SecretKey secretKey = Keys.hmacShaKeyFor(secret.getBytes());
+41
+42              try {
+43                  Jwts.parser()
+44                          .verifyWith(secretKey)
+45                          .build()
+46                          .parseSignedClaims(jwtStr);
+47              } catch (Exception e) {
+48                  return false;
+49              }
+50
+51              return true;
+52          }
+```
+
+- **[39]** `toString`과 마찬가지로 `Ut.jwt` 안의 `static` 메서드라서 `Ut.jwt.isValid(...)`로 부릅니다. 시크릿 키는 문자열로 받습니다.
+- **[40]** 문자열 시크릿을 jjwt가 쓰는 HMAC 키 객체로 바꿉니다. `toString`(66강)에서 서명할 때와 같은 방법이어야 같은 키가 됩니다. `verifyWith`가 `SecretKey` 타입을 받으므로 [8]에서 `javax.crypto.SecretKey`를 import합니다.
+- **[43~46]** 69강 테스트에서 본 파싱 코드와 같습니다. 여기서는 내용은 필요 없고 **파싱이 성공하는지**만 봅니다.
+- **[47~49]** 서명이 틀렸거나(위조), 만료됐거나, 아예 JWT 형식이 아니면 `parseSignedClaims`가 예외를 던집니다. 어떤 예외든 `catch (Exception e)`로 받아 `false`를 돌려줍니다. 호출하는 쪽은 예외 처리 없이 `if`로 쓰면 됩니다.
+- **[51]** 예외 없이 끝났다면 유효한 토큰입니다.
+
+**② `AuthTokenServiceTest.java`**
+
+```java
+82      @Test
+83      @DisplayName("Ut.jwt.toString 를 통해서 JWT 생성, {name=\"Paul\", age=23}, 그리고 jwt 유효성 체크")
+84      void t3() {
+85          String jwt = Ut.jwt.toString(
+86                  secret,
+87                  expireSeconds,
+88                  Map.of("name", "Paul", "age", 23)
+89          );
+90
+91          assertThat(jwt).isNotBlank();
+92
+93          assertThat(
+94                  Ut.jwt.isValid(secret, jwt)
+95          )
+96                  .isTrue();
+97      }
+```
+
+- **[85~89]** 66강에서 만든 `Ut.jwt.toString`으로 JWT를 만듭니다.
+- **[93~96]** 같은 `secret`으로 검증하면 `true`여야 합니다. 출력해서 눈으로 보던 것을 자동 검사로 바꾼 것입니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (29개)
