@@ -88,6 +88,7 @@
 | `053` | 로그아웃 API 테스트 추가 (55강) |
 | `054` | 로그아웃 API와 Rq.deleteCookie 구현 (55강) |
 | `055` | SpringDocConfig에 @SecurityScheme 추가 (57강) |
+| `056` | 각 API 컨트롤러에 @SecurityRequirement 추가 (57강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -4123,5 +4124,67 @@ OpenAPI 문서에 "이 API 서버는 `Authorization: Bearer ...` 방식으로 �
 - **[21]** `type = SecuritySchemeType.HTTP`: HTTP 표준 `Authorization` 헤더를 쓰는 인증이라는 뜻입니다.
 - **[23]** `scheme = "bearer"`: `Authorization` 헤더 값을 `Bearer <값>` 형식으로 보낸다는 뜻입니다. Swagger UI의 입력 창에는 apiKey만 넣으면 되고 `Bearer ` 접두사는 붙여서 보내 줍니다. 서버 쪽 `Rq.getActor`도 `Bearer `로 시작하는 헤더를 기대하므로(51~52강) 형식이 맞습니다.
 - **[22]** `bearerFormat = "JWT"`: 토큰이 어떤 형식인지 알려 주는 설명용 값입니다. 지금 우리 apiKey는 JWT가 아니지만, 60강부터 JWT 엑세스 토큰을 도입할 예정이라 강의 원본도 이렇게 적어 둡니다. 요청 동작에는 영향을 주지 않습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (25개)
+
+### 커밋 056: 각 API 컨트롤러에 `@SecurityRequirement` 추가 (57강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/controller/ApiV1MemberController.java` | 클래스에 `@SecurityRequirement(name = "bearerAuth")` 추가 |
+| `src/main/java/com/back/domain/post/post/controller/ApiV1PostController.java` | 클래스에 `@SecurityRequirement(name = "bearerAuth")` 추가 |
+| `src/main/java/com/back/domain/post/postComment/controller/ApiV1PostCommentController.java` | 클래스에 `@SecurityRequirement(name = "bearerAuth")` 추가 |
+
+055에서 만든 Authorize 버튼에 입력한 값을 **각 API 요청에서 실제로 사용**하도록 연결합니다. 이제 Swagger UI에서 Authorize에 apiKey(예: `user1`)를 넣어 두면, 회원·글·댓글 API를 실행할 때마다 `Authorization: Bearer user1` 헤더가 함께 전송됩니다.
+
+| 경우 | 요청 | 결과 |
+|---|---|---|
+| Authorize에 `user1` 입력 후 글 작성 | `POST /api/v1/posts` + `Authorization: Bearer user1` | `user1` 명의로 글 작성 |
+| Authorize 없이, 로그인 쿠키만 있을 때 | `POST /api/v1/posts` + `Cookie: apiKey=...` | 56강처럼 쿠키로 인증 |
+
+`Rq.getActor`는 `Authorization` 헤더를 먼저 보고, 헤더가 없을 때만 쿠키를 봅니다(51강). 그래서 Authorize 값과 로그인 쿠키가 둘 다 있으면 **Authorize에 넣은 값이 우선**합니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 056 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1MemberController.java`**
+
+```java
+10  import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+...
+22  @Tag(name = "ApiV1MemberController", description = "API 회원 컨트롤러")
+23  @SecurityRequirement(name = "bearerAuth")
+24  public class ApiV1MemberController {
+```
+
+- **[23]** `@SecurityRequirement(name = "bearerAuth")`: "이 API들은 `bearerAuth`라는 인증 방식을 쓴다"고 문서에 표시합니다. `name`은 055의 `@SecurityScheme(name = "bearerAuth")`와 같아야 합니다. Swagger UI는 이 표시가 있는 API를 실행할 때 Authorize에 입력한 값을 `Authorization` 헤더로 붙이고, API 옆에 자물쇠 아이콘을 보여 줍니다.
+- 메서드가 아니라 **클래스에** 붙였으므로 이 컨트롤러의 모든 API에 적용됩니다. 로그인·회원가입처럼 인증이 필요 없는 API에도 붙지만, 헤더가 함께 가도 그 API들은 `getActor`를 부르지 않으므로 동작에 영향이 없습니다.
+
+**② `ApiV1PostController.java`**
+
+```java
+10  import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+...
+26  @Tag(name = "ApiV1PostController", description = "API 글 컨트롤러")
+27  @SecurityRequirement(name = "bearerAuth")
+28  public class ApiV1PostController {
+```
+
+- **[27]** 회원 컨트롤러와 같습니다. 글 작성·수정·삭제처럼 `getActor`로 인증하는 API를 Swagger UI에서 헤더 인증으로 시험할 수 있게 됩니다.
+
+**③ `ApiV1PostCommentController.java`**
+
+```java
+11  import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+...
+25  @Tag(name = "ApiV1PostCommentController", description = "API 댓글 컨트롤러")
+26  @SecurityRequirement(name = "bearerAuth")
+27  public class ApiV1PostCommentController {
+```
+
+- **[26]** 댓글 API에도 같은 설정을 붙입니다. 이것으로 `/api/v1/**`의 세 컨트롤러 모두 Authorize 값을 사용합니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (25개)
