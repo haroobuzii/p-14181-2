@@ -85,6 +85,7 @@
 | `050` | 샘플 회원 5명의 apiKey를 username과 같게 설정 (53강) |
 | `051` | AppConfig 추가, 운영 모드가 아닐 때만 apiKey를 username으로 (54강) |
 | `052` | AppConfig의 static 필드를 세터 주입으로 채우도록 변경 (54강) |
+| `053` | 로그아웃 API 테스트 추가 (55강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -3912,3 +3913,77 @@ static 필드에 값을 넣는 또 다른 방법인 **세터 주입**으로 바�
 - 생성자가 사라졌으므로 이제 `AppConfig`는 기본 생성자로 만들어집니다. `isDev()`, `isNotProd()` 등 나머지 메서드는 그대로입니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (24개)
+
+## 55강: HttpOnly 쿠키는 백엔드만 지울 수 있다, 로그아웃 API
+
+48~49강에서 로그인하면 apiKey를 **HttpOnly 쿠키**로 내려 주게 했습니다. 46강에서 본 것처럼 HttpOnly 쿠키는 자바스크립트로 접근할 수 없습니다. 이것은 XSS로부터 apiKey를 지켜 주는 장점이지만, 동시에 **프론트엔드가 이 쿠키를 지울 수도 없다**는 뜻입니다. 쿠키를 지워야 로그아웃이 되는데 프론트엔드 코드로는 손댈 수 없으니, **HttpOnly 쿠키는 오직 백엔드만 삭제할 수 있습니다.** 그래서 "쿠키를 지워 달라"고 서버에 부탁하는 **로그아웃 API**가 필요합니다.
+
+백엔드가 쿠키를 지우는 방법도 `Set-Cookie` 응답 헤더입니다. 같은 이름의 쿠키를 **`Max-Age=0`** 으로 다시 보내면, 브라우저는 "유효 시간이 0초 남은 쿠키"로 보고 그 쿠키를 바로 삭제합니다. 로그아웃 요청의 응답 헤더를 보면 `Set-Cookie: apiKey=; Max-Age=0; ...` 형태의 헤더가 추가된 것을 확인할 수 있습니다. Postman에서는 요청 화면의 `Cookies` 버튼으로 현재 저장된 쿠키를 보며 로그인 후 생기고 로그아웃 후 사라지는 것을 확인합니다.
+
+Postman의 `로그아웃` 요청에는 응답 후 스크립트(22강의 Post-response)를 달아, 콜렉션 변수 `apiKey`도 함께 비웁니다.
+
+```js
+pm.collectionVariables.set("apiKey", "");
+```
+
+55강은 커밋 두 개입니다. 로그아웃 테스트를 먼저 추가하고(053), 로그아웃 API와 `Rq.deleteCookie`를 구현해 통과시킵니다(054).
+
+### 커밋 053: 로그아웃 API 테스트 추가 (55강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/member/member/controller/ApiV1MemberControllerTest.java` | 로그아웃 테스트 `t6` 추가, `MockMvcRequestBuilders`의 static import를 `*`로 바꿔 `delete`도 쓸 수 있게 함 |
+
+로그아웃 API의 기대 동작을 먼저 테스트로 적습니다. `DELETE /api/v1/members/logout`은 아직 없으므로 이 시점에는 로그아웃 테스트가 실패합니다(다음 커밋 054에서 통과시킵니다).
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 로그아웃 | `DELETE /api/v1/members/logout` | `200`, `resultCode: "200-1"`, `msg: "로그아웃 되었습니다."`, `Set-Cookie: apiKey=` (`Max-Age=0`, `Path=/`, `HttpOnly`) |
+
+#### 코드 상세 설명
+
+> 줄 번호는 053 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1MemberControllerTest.java`**
+
+```java
+19  import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+...
+162     @Test
+163     @DisplayName("로그아웃")
+164     void t6() throws Exception {
+165         ResultActions resultActions = mvc
+166                 .perform(
+167                         delete("/api/v1/members/logout")
+168                 )
+169                 .andDo(print());
+170
+171         resultActions
+172                 .andExpect(handler().handlerType(ApiV1MemberController.class))
+173                 .andExpect(handler().methodName("logout"))
+174                 .andExpect(status().isOk())
+175                 .andExpect(jsonPath("$.resultCode").value("200-1"))
+176                 .andExpect(jsonPath("$.msg").value("로그아웃 되었습니다."))
+177                 .andExpect(result -> {
+178                     Cookie apiKeyCookie = result.getResponse().getCookie("apiKey");
+179                     assertThat(apiKeyCookie.getValue()).isEmpty();
+180                     assertThat(apiKeyCookie.getMaxAge()).isEqualTo(0);
+181                     assertThat(apiKeyCookie.getPath()).isEqualTo("/");
+182                     assertThat(apiKeyCookie.isHttpOnly()).isTrue();
+183                 });
+184     }
+```
+
+- **[19]** 전에는 `get`, `post`를 하나씩 import했는데, `delete`까지 필요해지자 `MockMvcRequestBuilders.*`로 한꺼번에 가져옵니다.
+- **[167]** `delete(...)`: HTTP **DELETE** 메서드로 요청합니다. 로그아웃은 로그인 상태(쿠키)를 없애는 요청이라 DELETE를 씁니다. 로그인하지 않은 상태로 요청하는데, 로그아웃은 "쿠키를 지우라는 응답"만 주면 되므로 누가 요청했는지 확인하지 않습니다.
+- **[172~173]** `ApiV1MemberController`의 `logout` 메서드가 요청을 처리해야 합니다.
+- **[177~183]** 48강 로그인 테스트처럼 람다로 응답의 `apiKey` 쿠키를 직접 꺼내 검사합니다. 이번에는 "쿠키가 지워지라는 응답"인지 확인합니다.
+  - **[179]** 값은 빈 문자열입니다.
+  - **[180]** `getMaxAge()`가 `0`이어야 합니다. 브라우저는 `Max-Age=0`인 쿠키를 받으면 그 쿠키를 삭제합니다.
+  - **[181~182]** `path`는 `/`, `HttpOnly`도 켜져 있어야 합니다. 로그인 때 만든 쿠키(49강)와 같은 속성으로 보내야 그 쿠키를 가리키게 됩니다.
+
+**테스트 결과**: `./gradlew test` 25개 중 1개 실패
+
+- 실패: `ApiV1MemberControllerTest > 로그아웃`
