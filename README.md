@@ -92,6 +92,7 @@
 | `056` | 각 API 컨트롤러에 @SecurityRequirement 추가 (57강) |
 | `057` | Rq.deleteCookie가 setCookie를 재사용하도록 리팩토링 (59강) |
 | `058` | jjwt 의존성 추가, AuthTokenService와 테스트 뼈대 (64강) |
+| `059` | jjwt로 JWT를 생성하는 테스트 추가 (65강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -4441,3 +4442,81 @@ jjwt는 한 덩어리가 아니라 **역할별로 세 모듈**로 나뉘어 있�
 - **[22]** 빈이 제대로 주입되었는지, 즉 **[5]** 의 `@Service`가 붙어 빈으로 등록되었는지 확인합니다. 클래스가 빈으로 등록되지 않았다면 주입 단계에서 테스트가 실패합니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (26개)
+
+## 65강: jjwt로 JWT 생성 테스트
+
+64강에서 추가한 jjwt로 **JWT를 실제로 하나 만들어 보는 테스트**를 작성합니다. 64강에서 본 재료(서명 키, 클레임, 생성 시간, 만료 시간)가 코드에서 어떻게 쓰이는지 확인하는 단계입니다.
+
+앞으로의 설계도 정해 둡니다. `AuthTokenService`는 **`MemberService`에서만** 사용할 예정입니다. 그리고 `AuthTokenService`는 jjwt 라이브러리를 직접 쓰지 않고 **`Ut.jwt`라는 유틸리티**를 거치게 합니다. jjwt를 직접 다루는 곳은 `Ut.jwt` 한 곳뿐입니다(66강에서 만듭니다). 이번 테스트에서는 아직 jjwt를 직접 호출합니다.
+
+**JWT는 암호화된 것이 아닙니다.** JWT를 만드는 것은 암호화가 아니라 **인코딩**입니다. Base64로 정보를 변환해 전송하기 쉬운 형태로 바꿀 뿐입니다. 편지를 봉투에 넣어도 봉투를 열면 내용이 그대로 보이듯이, JWT는 **시크릿 키가 없어도 누구나 내용을 볼 수 있습니다.** 시크릿 키는 내용을 숨기는 데가 아니라 "조작되지 않았다"를 확인하는 데(63강의 서명) 쓰입니다. 그래서 비밀번호 같은 **민감한 정보는 JWT에 넣으면 안 됩니다.** JWT는 "이 사람이 맞다"는 증명서 역할만 합니다.
+
+테스트가 출력한 JWT는 [jwt.is](https://jwt.is/) 같은 JWT 디코딩 사이트에서 확인할 수 있습니다. JWT 칸에 생성된 토큰을, Secret 칸에 생성에 쓴 시크릿 키를 넣으면 담긴 내용이 그대로 보이고, `Valid secret`이 표시됩니다. 이는 이 JWT가 **만료되지 않았고 그 시크릿 키로 서명되었다**, 즉 조작되지 않았다는 뜻입니다.
+
+### 커밋 059: jjwt로 JWT를 생성하는 테스트 추가 (65강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/member/member/service/AuthTokenServiceTest.java` | jjwt를 직접 호출해 `{name="Paul", age=23}`을 담은 JWT를 만드는 테스트 `t2` 추가 |
+
+운영 코드는 그대로이고 테스트만 추가합니다. jjwt의 빌더로 JWT 문자열을 만들어, 비어 있지 않은지 확인하고 콘솔에 출력합니다. 출력된 토큰을 JWT 디코딩 사이트에 넣어 보면 65강에서 말한 "누구나 내용을 볼 수 있다"를 직접 확인할 수 있습니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 059 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `AuthTokenServiceTest.java`**
+
+```java
+ 3  import io.jsonwebtoken.Jwts;
+ 4  import io.jsonwebtoken.security.Keys;
+...
+12  import javax.crypto.SecretKey;
+13  import java.nio.charset.StandardCharsets;
+14  import java.util.Date;
+15  import java.util.Map;
+...
+32      @Test
+33      @DisplayName("jjwt 최신 방식으로 JWT 생성, {name=\"Paul\", age=23}")
+34      void t2() {
+35          // 토큰 만료기간: 1년
+36          long expireMillis = 1000L * 60 * 60 * 24 * 365;
+37
+38          byte[] keyBytes = "abcdefghijklmnopqrstuvwxyz1234567890abcdefghijklmnopqrstuvwxyz1234567890".getBytes(StandardCharsets.UTF_8);
+39          SecretKey secretKey = Keys.hmacShaKeyFor(keyBytes);
+40
+41          // 발행 시간과 만료 시간 설정
+42          Date issuedAt = new Date();
+43          Date expiration = new Date(issuedAt.getTime() + expireMillis);
+44
+45          String jwt = Jwts.builder()
+46                  .claims(Map.of("name", "Paul", "age", 23)) // 내용
+47                  .issuedAt(issuedAt) // 생성날짜
+48                  .expiration(expiration) // 만료날짜
+49                  .signWith(secretKey) // 키 서명
+50                  .compact();
+51
+52          assertThat(jwt).isNotBlank();
+53
+54          System.out.println("jwt = " + jwt);
+55      }
+```
+
+- **[3~4]** `Jwts`(JWT를 만드는 빌더의 시작점)와 `Keys`(서명 키를 만드는 도구)는 C058의 `jjwt-api` 모듈에 있습니다. 그래서 `jjwt-api`는 `implementation`이어야 했습니다.
+- **[12]** `javax.crypto.SecretKey`: 자바 표준의 비밀 키 타입입니다. 64강의 "서명 키"가 코드에서는 이 객체입니다.
+- **[36]** 만료 기간을 **밀리초**로 계산합니다. 1000(1초) × 60 × 60 × 24 × 365 = 1년입니다. `1000L`처럼 `L`을 붙여 `long`으로 계산을 시작하는 이유는, `int`끼리 곱하면 결과가 `int` 범위(약 21억)를 넘어 값이 깨지기 때문입니다. 1년은 약 315억 밀리초입니다. 실제 엑세스 토큰은 60강 비교표처럼 수명을 짧게 잡지만, 여기서는 연습용으로 길게 둡니다.
+- **[38]** 시크릿 키로 쓸 문자열을 바이트 배열로 바꿉니다. 영문 소문자 26자 + 숫자 10자를 두 번 이어 붙인 72자(UTF-8로 72바이트)입니다. 63강에서 본 것처럼 실제 서비스에서는 이 값이 유출되지 않게 관리해야 합니다. 지금은 테스트 코드에 그대로 적어 둡니다.
+- **[39]** `Keys.hmacShaKeyFor(keyBytes)`: 바이트 배열로 **HMAC-SHA 방식의 서명 키**를 만듭니다. HMAC-SHA는 같은 키를 가진 쪽만 같은 서명을 계산할 수 있는 방식이고, 64강의 "서명 알고리즘"에 해당합니다. 이 함수는 키가 너무 짧으면(256비트, 즉 32바이트 미만) 예외를 던집니다. 짧은 키는 추측하기 쉽기 때문입니다.
+- **[42~43]** 생성 시간(`new Date()`는 지금 시각)과, 거기에 **[36]** 의 기간을 더한 만료 시간을 만듭니다.
+- **[45~50]** `Jwts.builder()`로 JWT를 조립합니다. 64강의 재료가 한 줄씩 대응합니다.
+  - **[46]** `.claims(...)`: 토큰에 담을 내용(클레임)입니다. `Map.of`는 값을 바꿀 수 없는 Map을 한 줄로 만드는 자바 표준 메서드입니다.
+  - **[47]** `.issuedAt(...)`: 생성 시간. 토큰 안에는 `iat`라는 이름으로 들어갑니다.
+  - **[48]** `.expiration(...)`: 만료 시간. `exp`라는 이름으로 들어갑니다. 이 시각이 지나면 검증할 때 만료된 토큰으로 처리됩니다.
+  - **[49]** `.signWith(secretKey)`: 이 키로 서명합니다. 알고리즘을 따로 지정하지 않으면 jjwt가 키 길이에 맞는 HMAC-SHA 알고리즘을 고릅니다.
+  - **[50]** `.compact()`: 조립한 내용을 **하나의 문자열**로 만듭니다. 이 문자열이 JWT입니다.
+- **[52]** 만들어진 문자열이 비어 있지 않은지 확인합니다. 아직 내용까지 검증하지는 않습니다.
+- **[54]** 콘솔에 JWT를 출력합니다. 출력된 문자열은 점(`.`)으로 나뉜 세 부분, 즉 **헤더(서명 알고리즘 등).내용(클레임).서명** 으로 되어 있습니다. 앞의 두 부분은 Base64로 인코딩한 JSON일 뿐이라(65강 "JWT는 암호화가 아니다"), [jwt.is](https://jwt.is/) 같은 사이트에 넣으면 `name`, `age`, `iat`, `exp`가 그대로 보입니다. Secret 칸에 **[38]** 의 문자열을 넣으면 `Valid secret`이 표시되어 이 키로 서명되었음을 확인할 수 있습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (27개)
