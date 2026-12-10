@@ -83,6 +83,7 @@
 | `048` | 쿠키 값 꺼내는 로직을 Rq.getCookieValue로 분리 (52강) |
 | `049` | 헤더 값 꺼내는 로직을 Rq.getHeader로 분리 (52강) |
 | `050` | 샘플 회원 5명의 apiKey를 username과 같게 설정 (53강) |
+| `051` | AppConfig 추가, 운영 모드가 아닐 때만 apiKey를 username으로 (54강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -3785,5 +3786,92 @@ const response = await fetch("http://localhost:8080/api/v1/posts/1", {
 - **[38], [41], [50]** 받은 회원의 apiKey를 자기 username으로 바꿉니다. `user1`, `user2`도 같은 모양입니다.
 - **[33]** `work1`은 `@Transactional`이고 `self.work1()`로 프록시를 거쳐 호출됩니다. 그래서 저장된 엔티티의 필드를 바꾸기만 해도, 트랜잭션이 끝날 때 JPA가 변경을 감지해 UPDATE 쿼리로 DB에 반영합니다. 따로 `save`를 다시 부르지 않아도 되는 이유입니다.
 - **[35]** 회원이 하나라도 있으면 바로 빠져나갑니다. 즉 이 변경은 **회원 테이블이 비어 있을 때 새로 만드는 샘플 회원에만** 적용됩니다. 이미 만들어진 개발용 DB 파일(`db_dev`)에는 예전 UUID apiKey가 남아 있으므로, 바뀐 값을 보려면 DB 파일을 지우고 다시 실행해야 합니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (24개)
+
+## 54강: apiKey = username은 운영 모드가 아닐 때만
+
+53강의 "apiKey를 username과 같게"는 개발용 편의 기능입니다. 운영(prod) 서버에서 그대로 실행되면 큰 구멍이 됩니다. 인증은 `Rq.getActor`가 요청의 apiKey로 회원을 찾는 방식(`memberService.findByApiKey(apiKey)`)이므로, apiKey가 username과 같다면 **username만 아는 사람은 누구나 그 회원 행세를 할 수 있습니다.** 예를 들어 `Authorization: Bearer admin` 한 줄이면 관리자로 인증됩니다. username은 비밀번호와 달리 비밀로 다루는 값이 아니고, `admin` 같은 샘플 아이디는 누구나 짐작할 수 있습니다. 그래서 이 작업은 **운영 모드가 아닐 때만**(개발·테스트에서만) 하도록 조건을 겁니다.
+
+"지금 어떤 모드(프로필)로 실행 중인가"는 스프링의 `Environment`에 물어보면 됩니다. 다만 쓰는 곳마다 `Environment`를 주입받고 `environment.matchesProfiles("dev")`라고 쓰는 것은 번거롭습니다. 그래서 `AppConfig` 클래스를 만들고 `AppConfig.isDev()`, `AppConfig.isNotProd()`처럼 **어디서든 바로 부를 수 있는 static 메서드**로 감쌉니다. 강의 노트가 드는 이유는 두 가지입니다.
+
+- **편의성**: 다른 클래스에서 환경을 확인할 때 `Environment`를 주입받을 필요 없이 `AppConfig.isDev()`처럼 호출하면 됩니다.
+- **가독성**: `if (AppConfig.isDev())`가 `if (environment.matchesProfiles("dev"))`보다 읽기 쉽습니다.
+
+문제는 static 메서드가 쓰는 `environment`도 static 필드여야 한다는 점입니다. 스프링의 의존성 주입은 빈 **객체**에 값을 넣어 주는 것이라 static 필드에 바로 주입되지는 않습니다. 그래서 빈이 만들어질 때 호출되는 생성자나 세터 안에서 **static 필드에 직접 대입**하는 방법을 씁니다. 이때 롬복(`@RequiredArgsConstructor` 등)은 쓸 수 없고 직접 코드를 작성해야 합니다.
+
+54강은 커밋 두 개입니다. 생성자 주입으로 static 필드를 채우는 `AppConfig`를 만들어 `BaseInitData`에 적용하고(051), 같은 일을 세터 주입으로 바꿉니다(052).
+
+### 커밋 051: `AppConfig` 추가, 운영 모드가 아닐 때만 apiKey를 username으로 (54강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/app/AppConfig.java` | 새 파일. 생성자로 `Environment`를 받아 static 필드에 저장하고, `isDev`·`isTest`·`isProd`·`isNotProd` static 메서드 제공 |
+| `src/main/java/com/back/global/initData/BaseInitData.java` | 샘플 회원 apiKey 변경에 `if (AppConfig.isNotProd())` 조건 추가 |
+
+현재 프로필이 `prod`가 아닐 때만 샘플 회원의 apiKey를 username으로 바꾸도록 하는 커밋입니다. 지금 이 프로젝트의 프로필은 `dev`(기본, `application.yaml`의 `spring.profiles.active`)와 `test`(테스트의 `@ActiveProfiles("test")`)뿐이므로 실제 동작은 아직 달라지지 않습니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 051 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `AppConfig.java`**
+
+```java
+ 6  @Configuration
+ 7  public class AppConfig {
+ 8      private static Environment environment;
+ 9
+10      public AppConfig(Environment environment) {
+11          AppConfig.environment = environment;
+12      }
+13
+14      public static boolean isDev() {
+15          return environment.matchesProfiles("dev");
+16      }
+17
+18      public static boolean isTest() {
+19          return !environment.matchesProfiles("test");
+20      }
+21
+22      public static boolean isProd() {
+23          return environment.matchesProfiles("prod");
+24      }
+25
+26      public static boolean isNotProd() {
+27          return !isProd();
+28      }
+29  }
+```
+
+- **[6]** `@Configuration`: 이 클래스를 스프링 빈(설정 클래스)으로 등록합니다. 빈이므로 앱이 시작될 때 스프링이 객체를 하나 만들고, 그때 생성자가 호출됩니다.
+- **[8]** `Environment`: 현재 활성 프로필, 설정값 등 실행 환경 정보를 가진 스프링 객체입니다. **`static`** 필드라서 객체가 아니라 클래스에 하나만 있고, static 메서드에서 쓸 수 있습니다.
+- **[10~12]** 생성자 주입입니다. 스프링이 빈을 만들 때 생성자 파라미터로 `Environment`를 넘겨 주고, 생성자는 그 값을 static 필드에 대입합니다. `this.environment`가 아니라 **`AppConfig.environment`** 로 쓴 것은 static 필드라는 것을 드러내기 위해서입니다. 롬복 `@RequiredArgsConstructor`는 `final` 인스턴스 필드용 생성자를 만들 뿐이라 이런 대입을 해 주지 못하므로 직접 작성합니다.
+- **[14~16]** `matchesProfiles("dev")`: 현재 활성 프로필에 `dev`가 포함되면 `true`입니다.
+- **[18~20]** `isTest`는 앞에 `!`가 붙어 있어 **test 프로필이 아닐 때 `true`** 를 돌려줍니다. 이름과 반대로 동작하지만 강의 원본 코드 그대로이며, 지금은 이 메서드를 부르는 곳이 없습니다.
+- **[22~28]** `isProd`는 `prod` 프로필일 때 `true`, `isNotProd`는 그 반대입니다. "운영이 아닐 때"라는 조건을 읽기 쉽게 쓰려고 따로 만듭니다.
+
+**② `BaseInitData.java`**
+
+```java
+ 7  import com.back.global.app.AppConfig;
+...
+38          Member memberSystem = memberService.join("system", "1234", "시스템");
+39          if (AppConfig.isNotProd()) memberSystem.modifyApiKey(memberSystem.getUsername());
+40
+41          Member memberAdmin = memberService.join("admin", "1234", "관리자");
+42          memberAdmin.modifyApiKey(memberAdmin.getUsername());
+43          if (AppConfig.isNotProd()) memberAdmin.modifyApiKey(memberAdmin.getUsername());
+...
+53          Member memberUser3 = memberService.join("user3", "1234", "유저3");
+54          memberUser3.modifyApiKey(memberUser3.getUsername());
+55          if (AppConfig.isNotProd()) memberUser3.modifyApiKey(memberUser3.getUsername());
+```
+
+- **[39]** `AppConfig.isNotProd()`: `Environment`를 주입받지 않고도 클래스 이름으로 바로 프로필을 확인합니다. 운영이 아닐 때만 apiKey를 username으로 바꿉니다.
+- **[42~43], [54~55]** `admin`, `user1`~`user3`은 조건 붙은 줄이 **추가만 되고 기존 줄(조건 없는 `modifyApiKey`)이 남아 있습니다.** 강의 원본 코드 그대로입니다. 그래서 엄밀히는 `system`만 운영 모드에서 apiKey 변경을 건너뛰고, 나머지 넷은 운영 모드에서도 바뀝니다. 개발·테스트 모드에서는 같은 값을 두 번 넣을 뿐이라 결과가 같습니다.
+- `BaseInitData`의 `work1`은 앱이 다 뜬 뒤 실행되는 `ApplicationRunner`에서 호출되므로, 그 시점에는 `AppConfig` 빈이 이미 만들어져 static 필드가 채워져 있습니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (24개)
