@@ -94,6 +94,7 @@
 | `058` | jjwt 의존성 추가, AuthTokenService와 테스트 뼈대 (64강) |
 | `059` | jjwt로 JWT를 생성하는 테스트 추가 (65강) |
 | `060` | Ut.jwt.toString 유틸로 JWT 생성 (66강) |
+| `061` | AuthTokenService.genAccessToken 구현 (68강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -4643,3 +4644,103 @@ jjwt는 한 덩어리가 아니라 **역할별로 세 모듈**로 나뉘어 있�
 - **[69~71]** `t2`와 같이 비어 있지 않은지 확인하고 출력합니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (28개)
+
+## 67강: 엑세스 토큰 안에는 회원 정보가 들어 있어야 한다 (커밋 없음)
+
+68강에서 엑세스 토큰을 실제로 만들기 전에, 토큰에 **무엇을 담아야 하는지** 정리합니다. 로그인부터 글 작성까지의 흐름을 apiKey 방식과 엑세스 토큰 방식으로 나란히 놓고 보면, 실행되는 SQL 수가 다릅니다.
+
+**apiKey 방식: SQL 2번 (SELECT, INSERT)**
+
+1. 로그인: 클라이언트가 `username`, `password`를 보내면, 백엔드는 회원을 조회(`findByUsername`)해 비밀번호를 확인하고 apiKey를 돌려줍니다.
+2. 클라이언트는 apiKey를 쿠키나 localStorage 등에 저장해 두고, 이후 요청마다 재사용합니다.
+3. 글 작성: 클라이언트가 `Authorization` 헤더나 `Cookie`로 apiKey를 보냅니다.
+4. 백엔드는 **apiKey로 회원을 조회(`findByApiKey`, SELECT)** 합니다.
+5. apiKey가 유효하면 그 회원을 작성자로 글을 저장(INSERT)하고 200, 없거나 유효하지 않으면 401을 돌려줍니다.
+
+**엑세스 토큰(JWT) 방식: SQL 1번 (INSERT)**
+
+1. 로그인: 같은 방식으로 회원을 확인한 뒤, 이번에는 accessToken을 돌려줍니다.
+2. 클라이언트는 accessToken을 저장해 두고 이후 요청마다 재사용합니다.
+3. 글 작성: `Authorization` 헤더나 `Cookie`로 accessToken을 보냅니다.
+4. 백엔드는 **DB에 묻지 않고 accessToken 자체에서** 요청자(회원)를 식별하고 정보를 얻습니다. 이때 얻을 수 있는 것은 토큰에 넣어 둔 정보(여기서는 `id`, `username`)뿐입니다.
+5. 토큰이 유효하면 글을 저장(INSERT)하고 200, 없거나 유효하지 않으면 401을 돌려줍니다.
+
+차이는 4번 단계입니다. apiKey는 의미 없는 문자열이라 회원을 알려면 SELECT가 필요하지만, 엑세스 토큰은 **회원 정보를 토큰 안에 직접 담고 있어서** SELECT 없이 "누가 요청했는지"를 압니다(63강 2~3단계). 그래서 **엑세스 토큰에는 회원 정보가 들어 있어야** 합니다. 다음 68강에서는 회원의 `id`와 `username`을 담은 엑세스 토큰을 만듭니다.
+
+## 68강: `authTokenService.genAccessToken` 구현
+
+엑세스 토큰은 보통 **사용자 인증 정보를 담은 토큰**을 말하고, 보통 JWT 방식으로 만듭니다. 67강에서 정리한 대로 토큰 안에는 회원 정보가 들어 있어야 하므로, 회원을 받아 그 회원의 `id`와 `username`을 담은 JWT를 돌려주는 `genAccessToken(Member)`를 `AuthTokenService`에 만듭니다. JWT 생성 자체는 66강의 `Ut.jwt.toString`에 맡깁니다.
+
+### 커밋 061: `AuthTokenService.genAccessToken` 구현 (68강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/service/AuthTokenService.java` | 회원을 받아 `id`, `username`을 담은 엑세스 토큰(JWT)을 만드는 `genAccessToken(Member)` 추가 |
+| `src/test/java/com/back/domain/member/member/service/AuthTokenServiceTest.java` | `MemberService` 주입, `user1` 회원으로 엑세스 토큰을 만드는 테스트 `t4` 추가 |
+
+비어 있던 `AuthTokenService`에 첫 기능이 들어갑니다. 67강에서 정리한 대로 엑세스 토큰에 회원 정보(`id`, `username`)를 담아 만듭니다. 아직 로그인 API 등에서 이 토큰을 발급하지는 않고, 테스트로 토큰이 만들어지는지만 확인합니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 061 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `AuthTokenService.java`**
+
+```java
+ 3  import com.back.domain.member.member.entity.Member;
+ 4  import com.back.standard.util.Ut;
+...
+ 9  @Service
+10  public class AuthTokenService {
+11      public String genAccessToken(Member member) {
+12          long id = member.getId();
+13          String username = member.getUsername();
+14
+15          return Ut.jwt.toString(
+16                  "abcdefghijklmnopqrstuvwxyz1234567890abcdefghijklmnopqrstuvwxyz1234567890",
+17                  60 * 60 * 24 * 365,
+18                  Map.of("id", id, "username", username)
+19          );
+20      }
+21  }
+```
+
+- **[4]** 65강 설계대로 `AuthTokenService`는 jjwt(`io.jsonwebtoken`)를 `import`하지 않고, `Ut`만 씁니다.
+- **[11]** `genAccessToken(Member member)`: 회원 한 명을 받아 그 회원의 엑세스 토큰 문자열을 돌려줍니다. `gen`은 generate(생성)의 줄임입니다.
+- **[12]** 회원 번호. `BaseEntity`의 `id`는 `int`인데, `long` 변수에 담았습니다. `int`에서 `long`으로는 자동으로 넓혀 변환됩니다.
+- **[13]** 회원 아이디(`username`).
+- **[15~19]** 66강의 `Ut.jwt.toString`으로 JWT를 만듭니다.
+  - **[16]** 시크릿 키. 테스트와 같은 72자 문자열을 **코드에 그대로** 적었습니다. 63강에서 본 것처럼 시크릿 키는 유출되면 안 되는 값이므로, 코드에 박아 두는 것은 임시 방편입니다.
+  - **[17]** 만료 시간 1년(초 단위). 60강 비교표의 "짧음(15분~1시간)"과는 거리가 있는, 연습용 값입니다.
+  - **[18]** 토큰에 담는 내용은 **`id`와 `username` 두 가지**입니다. 67강에서 본 것처럼 엑세스 토큰을 받은 서버는 이 두 값만큼은 DB 조회 없이 알 수 있습니다. 비밀번호나 apiKey 같은 민감한 값은 넣지 않습니다(65강: JWT는 누구나 내용을 볼 수 있음).
+
+**② `AuthTokenServiceTest.java`**
+
+```java
+ 3  import com.back.domain.member.member.entity.Member;
+...
+25      @Autowired
+26      private MemberService memberService;
+...
+79      @Test
+80      @DisplayName("authTokenService.genAccessToken(member);")
+81      void t4() {
+82          Member memberUser1 = memberService.findByUsername("user1").get();
+83
+84          String accessToken = authTokenService.genAccessToken(memberUser1);
+85
+86          assertThat(accessToken).isNotBlank();
+87
+88          System.out.println("accessToken = " + accessToken);
+89      }
+```
+
+- **[25~26]** 테스트에 쓸 회원을 꺼내려고 `MemberService`를 주입받습니다.
+- **[82]** 샘플 회원 `user1`을 DB에서 꺼냅니다. `findByUsername`은 `Optional<Member>`를 돌려주므로 `.get()`으로 꺼냅니다. 샘플 데이터에 `user1`이 반드시 있으므로 바로 `get()`해도 됩니다.
+- **[84]** 그 회원의 엑세스 토큰을 만듭니다.
+- **[86]** 토큰 문자열이 비어 있지 않은지 확인합니다.
+- **[88]** 콘솔에 토큰을 출력합니다. 출력된 토큰을 [jwt.is](https://jwt.is/)에 넣어 보면 내용에 `user1`의 `id`, `username`과 `iat`, `exp`가 들어 있는 것을 볼 수 있습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (29개)
