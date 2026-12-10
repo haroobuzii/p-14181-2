@@ -102,6 +102,7 @@
 | `066` | JWT 시크릿 키와 만료 시간을 application.yaml로 이동 (73강) |
 | `067` | 로그인 테스트에 accessToken 응답, 쿠키 검사 추가 (74강) |
 | `068` | 로그인 시 엑세스 토큰 발급, 쿠키 생성, 로그아웃 시 삭제 (74강) |
+| `069` | getActor가 엑세스 토큰을 우선 쓰고 apiKey로 대체 (75강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -5281,5 +5282,140 @@ JWT를 "만들기만 하고 출력해 보던" 테스트를 "만들고, 검증하
 |---|---|---|
 | 로그인 성공 | `POST /api/v1/members/login`, `{"username": "user1", "password": "1234"}` | `200-1`, 본문 `data`에 `item`, `apiKey`, `accessToken`. `Set-Cookie`로 `apiKey`, `accessToken` 쿠키 |
 | 로그아웃 | `DELETE /api/v1/members/logout` | `200-1`, `Set-Cookie`로 `apiKey`, `accessToken` 쿠키 삭제 |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (29개)
+
+## 75강: `Rq.getActor`에서 엑세스 토큰 우선 사용, apiKey는 필수
+
+74강에서 로그인하면 apiKey와 엑세스 토큰이 함께 발급되도록 했습니다. 이제 요청을 받을 때 이 둘을 어떻게 쓸지 정합니다. 강의 제목의 규칙은 **"apiKey는 필수, accessToken은 선택, 둘 다 있으면 accessToken을 우선"** 입니다.
+
+**52강까지의 `getActor`와 비교**
+
+| | 52강까지 | 75강 |
+|---|---|---|
+| `Authorization` 헤더 | `Bearer {apiKey}` | `Bearer {apiKey} {accessToken}` (엑세스 토큰은 생략 가능) |
+| 쿠키 | `apiKey` | `apiKey`, `accessToken` |
+| 인증정보가 없을 때 | apiKey가 없으면 `401-1` | 같음. **엑세스 토큰만 있고 apiKey가 없어도 `401-1`** |
+| 회원을 찾는 방법 | apiKey로 DB 조회(`findByApiKey`) | 엑세스 토큰이 있고 유효하면 토큰 안의 `id`로 회원을 얻음. 없거나 유효하지 않으면 52강과 같이 apiKey로 조회 |
+| 실패 | apiKey가 틀리면 `401-3` | 엑세스 토큰이 실패하고 apiKey도 틀리면 `401-3` |
+
+헤더와 쿠키 중 헤더가 우선이라는 점(51강), `getHeader`·`getCookieValue`를 쓰는 점(52강)은 그대로입니다. 달라진 것은 **값을 하나 더 꺼내고**, 회원을 찾을 때 **엑세스 토큰을 먼저 시도**한다는 것입니다.
+
+**apiKey를 필수로 두는 이유.** 74강 제목대로 apiKey는 앞으로도 계속 씁니다. 엑세스 토큰은 73강에서 만료 시간을 20분으로 정했으므로 금방 쓸 수 없게 되고, 위조되었거나 만료된 토큰은 `payload`가 `null`이 됩니다(71·72강). 그럴 때 요청을 바로 거절하지 않고 **함께 온 apiKey로 다시 인증**합니다. 즉 엑세스 토큰은 "있으면 빠른 길", apiKey는 "항상 있는 기본 길"입니다. 그래서 apiKey가 없으면 엑세스 토큰이 있어도 로그인하지 않은 것으로 봅니다. 엑세스 토큰이 DB 조회 없이 인증하는 장점(63·67강)은 아직 살리지 못했습니다. 이번 커밋에서는 토큰의 `id`로 여전히 DB에서 회원을 조회하며, 코드에 "임시코드, 추후 DB 조회 없이 회원객체 생성할 예정"이라는 주석이 달려 있습니다.
+
+**`AuthTokenService`를 `MemberService` 뒤에 숨긴 이유.** 74강에서 `AuthTokenService`의 `public`을 지웠고, 이번 강에서도 `Rq`는 `memberService.payload(...)`를 부릅니다. 강의 노트에 따르면 꼭 이렇게 해야 하는 것은 아니지만, 강사가 이렇게 한 이유는 다음과 같습니다.
+
+- 전체 시스템의 복잡도를 낮추기 위해서입니다. 다른 모듈이나 클래스가 `AuthTokenService`의 존재까지 알고 공부해야 하는 불편을 없앱니다. 그래서 이미 널리 쓰이는 `MemberService`에 기능을 통합하는 방향으로 갑니다.
+- 그렇다고 `AuthTokenService`의 코드를 전부 `MemberService`로 옮기면 클래스의 **단일 책임 원칙**에 많이 어긋납니다. 쉽게 말해 `MemberService`가 너무 커집니다.
+- 그래서 코드는 `AuthTokenService`에 두고 `public`만 지워, 같은 패키지 안(`MemberService`)에서만 쓸 수 있게 합니다. 바깥에는 `MemberService`의 얇은 메서드(`genAccessToken`, `payload`)만 보입니다.
+
+**Postman 설정.** 강의에서는 Postman 컬렉션도 새 헤더 형식에 맞춥니다.
+
+- 컬렉션의 `Authorization` 탭: 타입은 `Bearer Token`, 토큰 값은 `{{apiKey}} {{accessToken}}`입니다. 그러면 요청마다 `Authorization: Bearer {apiKey} {accessToken}` 헤더가 붙습니다.
+- `로그인` 요청의 Post Response Script: 응답 코드가 200일 때만 본문을 JSON으로 읽어 `data.apiKey`와 `data.accessToken`을 꺼내, 컬렉션 변수 `apiKey`, `accessToken`에 저장합니다. 한 번 로그인하면 이후 요청에 두 값이 자동으로 들어갑니다.
+
+### 커밋 069: `getActor`가 엑세스 토큰을 우선 쓰고 apiKey로 대체 (75강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/rq/Rq.java` | `getActor`가 헤더(`Bearer {apiKey} {accessToken}`) 또는 쿠키에서 apiKey와 엑세스 토큰을 함께 꺼내고, 엑세스 토큰이 유효하면 토큰의 `id`로, 아니면 apiKey로 회원을 찾음 |
+| `src/main/java/com/back/domain/member/member/service/MemberService.java` | `payload(accessToken)`(`AuthTokenService`로 위임), `findById(id)` 추가 |
+
+`getActor`를 쓰는 모든 API(글 쓰기·수정·삭제, 내 정보 등)가 한꺼번에 엑세스 토큰을 지원하게 됩니다. 기존 테스트처럼 apiKey만 보내는 요청도 예전과 똑같이 동작합니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 069 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `MemberService.java`**
+
+```java
+45      public Map<String, Object> payload(String accessToken) {
+46          return authTokenService.payload(accessToken);
+47      }
+48
+49      public Optional<Member> findById(int id) {
+50          return memberRepository.findById(id);
+51      }
+```
+
+- **[45~47]** 68강의 `genAccessToken`과 같은 방식입니다. `AuthTokenService.payload`는 package-private이라 `Rq`(`com.back.global.rq` 패키지)에서 부를 수 없으므로, 같은 패키지의 `MemberService`가 대신 열어 줍니다.
+- **[49~51]** 회원을 `id`로 찾습니다. `MemberRepository`가 `JpaRepository<Member, Integer>`를 상속하므로 `findById`는 따로 선언하지 않아도 이미 있는 메서드입니다.
+
+**② `Rq.java`**
+
+```java
+23      public Member getActor() {
+24          String apiKey;
+25          String accessToken;
+26
+27          String headerAuthorization = getHeader("Authorization", "");
+28
+29          if (!headerAuthorization.isBlank()) {
+30              if (!headerAuthorization.startsWith("Bearer "))
+31                  throw new ServiceException("401-2", "Authorization 헤더가 Bearer 형식이 아닙니다.");
+32
+33              String[] headerAuthorizationBits = headerAuthorization.split(" ", 3);
+34
+35              apiKey = headerAuthorizationBits[1];
+36              accessToken = headerAuthorizationBits.length == 3 ? headerAuthorizationBits[2] : "";
+37          } else {
+38              apiKey = getCookieValue("apiKey", "");
+39              accessToken = getCookieValue("accessToken", "");
+40          }
+41
+42          if (apiKey.isBlank())
+43              throw new ServiceException("401-1", "로그인 후 이용해주세요.");
+44
+45          Member member = null;
+46
+47          if (!accessToken.isBlank()) {
+48              Map<String, Object> payload = memberService.payload(accessToken);
+49
+50              if (payload != null) {
+51                  int id = (int) payload.get("id");
+52                  member = memberService.findById(id) // 임시코드, 추후 DB 조회 없이 회원객체 생성할 예정
+53                          .orElse(null);
+54              }
+55          }
+56
+57          if (member == null) {
+58              member = memberService
+59                      .findByApiKey(apiKey)
+60                      .orElseThrow(() -> new ServiceException("401-3", "API 키가 유효하지 않습니다."));
+61          }
+62
+63          return member;
+64      }
+```
+
+- **[24~25]** 이제 꺼낼 값이 apiKey와 엑세스 토큰 두 개입니다. 51강과 마찬가지로 헤더 갈래와 쿠키 갈래에서 각각 채웁니다.
+- **[29~31]** 헤더가 있으면 헤더를 쓰고, `Bearer `로 시작하지 않으면 `401-2`인 것은 52강과 같습니다.
+- **[33]** 52강에서는 `substring("Bearer ".length())`로 `Bearer ` 뒤 전체를 apiKey로 썼습니다. 이제는 그 뒤에 엑세스 토큰이 더 올 수 있으므로 **공백으로 쪼갭니다.** `split(" ", 3)`의 두 번째 인자 `3`은 "최대 3조각까지만 나눠라"라는 뜻입니다.
+  - `"Bearer user1"` → `["Bearer", "user1"]` (2조각)
+  - `"Bearer user1 eyJhbGci..."` → `["Bearer", "user1", "eyJhbGci..."]` (3조각)
+- **[35]** 두 번째 조각(인덱스 1)이 apiKey입니다. 항상 apiKey가 먼저 옵니다.
+- **[36]** 세 번째 조각이 있으면 엑세스 토큰, 없으면 빈 문자열입니다. **삼항 연산자** `조건 ? A : B`는 조건이 참이면 A, 거짓이면 B입니다. 덕분에 `Bearer {apiKey}`만 보내는 기존 방식(기존 "내 정보" 테스트 등)도 그대로 동작합니다.
+- **[38~39]** 헤더가 없으면 쿠키에서 둘 다 꺼냅니다. 74강에서 로그인할 때 만든 두 쿠키입니다. 52강의 `getCookieValue`를 이름만 바꿔 한 번 더 부르면 됩니다.
+- **[42~43]** **apiKey가 없으면 엑세스 토큰이 있어도 `401-1`** 입니다. "apiKey는 필수"라는 규칙이 이 두 줄입니다.
+- **[45]** 아직 회원을 찾지 못했다는 뜻으로 `null`에서 시작합니다. 아래 두 단계 중 한 곳에서 채워집니다.
+- **[47~55]** **1단계: 엑세스 토큰으로 시도.**
+  - **[47]** 엑세스 토큰이 왔을 때만 시도합니다("accessToken은 선택").
+  - **[48]** 72강에서 만든 `payload`로 서명을 검증하며 내용을 꺼냅니다.
+  - **[50]** 위조됐거나 만료된 토큰이면 `null`이 돌아오므로 이 블록을 건너뜁니다. **예외를 던지지 않는다**는 점이 중요합니다. 토큰이 실패해도 2단계로 넘어갈 수 있습니다.
+  - **[51]** 토큰에 넣어 둔 회원 `id`를 꺼냅니다. 서명 검증을 통과했으므로 이 `id`는 우리가 발급한 그대로이며 믿을 수 있습니다(63강).
+  - **[52~53]** 그 `id`로 회원을 찾고, 없으면 `null`로 둡니다. 주석처럼 **임시 코드**입니다. 지금은 토큰을 쓰더라도 DB 조회가 한 번 일어나므로, 67강에서 본 "엑세스 토큰은 DB 조회가 필요 없다"는 장점은 아직 없습니다.
+- **[57~61]** **2단계: apiKey로 대체.** 1단계에서 회원을 얻지 못했다면(엑세스 토큰이 없거나, 유효하지 않거나, 그 `id`의 회원이 없으면) 52강과 똑같이 apiKey로 DB에서 찾습니다. 여기서도 없으면 `401-3`입니다.
+
+| 경우 | 요청 | 결과 |
+|---|---|---|
+| apiKey만 (헤더) | `Authorization: Bearer {apiKey}` | apiKey로 조회 (52강과 같음) |
+| apiKey + 엑세스 토큰 (헤더) | `Authorization: Bearer {apiKey} {accessToken}` | 엑세스 토큰의 `id`로 조회 |
+| apiKey + 엑세스 토큰 (쿠키) | `Cookie: apiKey={apiKey}; accessToken={accessToken}` | 엑세스 토큰의 `id`로 조회 |
+| 엑세스 토큰이 만료·위조됨 | `Authorization: Bearer {apiKey} {잘못된 토큰}` | apiKey로 조회 |
+| 엑세스 토큰만 (쿠키) | `Cookie: accessToken={accessToken}` | `401-1` 로그인 후 이용해주세요. |
+| 엑세스 토큰 실패 + apiKey 틀림 | `Authorization: Bearer {틀린 apiKey} {잘못된 토큰}` | `401-3` API 키가 유효하지 않습니다. |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (29개)
