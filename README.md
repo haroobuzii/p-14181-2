@@ -101,6 +101,7 @@
 | `065` | AuthTokenService.payload로 엑세스 토큰의 id, username 추출 (72강) |
 | `066` | JWT 시크릿 키와 만료 시간을 application.yaml로 이동 (73강) |
 | `067` | 로그인 테스트에 accessToken 응답, 쿠키 검사 추가 (74강) |
+| `068` | 로그인 시 엑세스 토큰 발급, 쿠키 생성, 로그아웃 시 삭제 (74강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -5191,3 +5192,94 @@ JWT를 "만들기만 하고 출력해 보던" 테스트를 "만들고, 검증하
 
 - 실패: `ApiV1MemberControllerTest > 로그인`
 - 실패: `ApiV1MemberControllerTest > 로그아웃`
+
+### 커밋 068: 로그인 시 엑세스 토큰 발급·쿠키 생성, 로그아웃 시 삭제 (74강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/controller/ApiV1MemberController.java` | 로그인 응답 `MemberLoginResBody`에 `accessToken` 추가, 로그인 시 엑세스 토큰 발급·`accessToken` 쿠키 생성, 로그아웃 시 `accessToken` 쿠키 삭제 |
+| `src/main/java/com/back/domain/member/member/service/MemberService.java` | `AuthTokenService`를 주입받고 `genAccessToken(member)` 추가 |
+| `src/main/java/com/back/domain/member/member/service/AuthTokenService.java` | `genAccessToken`, `payload`에서 `public` 제거 |
+
+067에서 추가한 로그인·로그아웃 검사를 통과시키는 커밋입니다. 컨트롤러는 `AuthTokenService`를 직접 쓰지 않고 `MemberService`를 거쳐 엑세스 토큰을 받습니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 068 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `AuthTokenService.java`**
+
+```java
+18      String genAccessToken(Member member) {
+...
+29      Map<String, Object> payload(String accessToken) {
+```
+
+- **[18], [29]** 두 메서드 앞의 `public`을 지웠습니다. 접근 제어자를 아무것도 쓰지 않으면 **package-private**(패키지 전용)이 되어, **같은 패키지**(`com.back.domain.member.member.service`) 안의 클래스만 부를 수 있습니다. 같은 패키지에 있는 `MemberService`와 `AuthTokenServiceTest`는 계속 쓸 수 있지만, 컨트롤러나 `Rq` 같은 다른 패키지의 코드는 직접 부를 수 없습니다. 이 설계의 이유는 75강에서 설명합니다.
+
+**② `MemberService.java`**
+
+```java
+11  @Service
+12  @RequiredArgsConstructor
+13  public class MemberService {
+14      private final AuthTokenService authTokenService;
+15      private final MemberRepository memberRepository;
+...
+40      public String genAccessToken(Member member) {
+41          return authTokenService.genAccessToken(member);
+42      }
+```
+
+- **[14]** `AuthTokenService`를 필드로 추가합니다. `@RequiredArgsConstructor`가 `final` 필드를 받는 생성자를 만들어 주므로, 스프링이 이 생성자로 `AuthTokenService`를 주입합니다.
+- **[40~42]** `AuthTokenService.genAccessToken`을 그대로 불러 주는 `public` 메서드입니다. 바깥(컨트롤러)에서는 `memberService.genAccessToken(member)`만 알면 됩니다.
+
+**③ `ApiV1MemberController.java`**
+
+```java
+71      public record MemberLoginResBody(
+72              MemberDto item,
+73              String apiKey,
+74              String accessToken
+75      ) {
+76      }
+...
+86          if (!member.getPassword().equals(reqBody.password()))
+87              throw new ServiceException("401-2", "비밀번호가 일치하지 않습니다.");
+88
+89          String accessToken = memberService.genAccessToken(member);
+90
+91          rq.setCookie("apiKey", member.getApiKey());
+92          rq.setCookie("accessToken", accessToken);
+93
+94          return new RsData<>(
+95                  "200-1",
+96                  "%s님 환영합니다.".formatted(member.getName()),
+97                  new MemberLoginResBody(
+98                          new MemberDto(member),
+99                          member.getApiKey(),
+100                         accessToken
+101                 )
+102         );
+103     }
+...
+106     @DeleteMapping("/logout")
+107     public RsData<Void> logout() {
+108         rq.deleteCookie("apiKey");
+109         rq.deleteCookie("accessToken");
+```
+
+- **[71~76]** 로그인 응답 레코드에 `accessToken` 필드를 추가합니다. 레코드의 필드는 JSON의 키가 되므로 응답 본문에 `data.accessToken`이 생깁니다.
+- **[89]** 아이디·비밀번호 확인을 모두 통과한 **뒤에** 엑세스 토큰을 만듭니다. 토큰에는 이 회원의 `id`, `username`이 들어갑니다(68강).
+- **[91~92]** apiKey 쿠키를 만들던 `rq.setCookie`(48·49강)로 `accessToken` 쿠키도 만듭니다. 그래서 `path=/`, `HttpOnly` 설정이 그대로 적용됩니다.
+- **[97~101]** 응답 본문에는 apiKey와 엑세스 토큰을 **둘 다** 담습니다. 쿠키를 쓰지 않는 앱 클라이언트를 위해서입니다(47강).
+- **[109]** 로그아웃할 때 `accessToken` 쿠키도 지웁니다. `deleteCookie`는 빈 값과 `Max-Age=0`으로 쿠키를 덮어써서 브라우저가 지우게 합니다(55강).
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 로그인 성공 | `POST /api/v1/members/login`, `{"username": "user1", "password": "1234"}` | `200-1`, 본문 `data`에 `item`, `apiKey`, `accessToken`. `Set-Cookie`로 `apiKey`, `accessToken` 쿠키 |
+| 로그아웃 | `DELETE /api/v1/members/logout` | `200-1`, `Set-Cookie`로 `apiKey`, `accessToken` 쿠키 삭제 |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (29개)
