@@ -86,6 +86,7 @@
 | `051` | AppConfig 추가, 운영 모드가 아닐 때만 apiKey를 username으로 (54강) |
 | `052` | AppConfig의 static 필드를 세터 주입으로 채우도록 변경 (54강) |
 | `053` | 로그아웃 API 테스트 추가 (55강) |
+| `054` | 로그아웃 API와 Rq.deleteCookie 구현 (55강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -3987,3 +3988,72 @@ pm.collectionVariables.set("apiKey", "");
 **테스트 결과**: `./gradlew test` 25개 중 1개 실패
 
 - 실패: `ApiV1MemberControllerTest > 로그아웃`
+
+### 커밋 054: 로그아웃 API와 `Rq.deleteCookie` 구현 (55강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/controller/ApiV1MemberController.java` | `DELETE /api/v1/members/logout` 추가. 쓰지 않게 된 `Cookie`, `HttpServletResponse` import 제거 |
+| `src/main/java/com/back/global/rq/Rq.java` | 값이 빈 문자열이고 `Max-Age=0`인 쿠키를 응답에 추가하는 `deleteCookie(name)` 추가 |
+
+로그아웃 요청을 받으면 apiKey 쿠키를 지우라는 `Set-Cookie` 헤더를 응답합니다. 053의 로그아웃 테스트를 통과시키는 커밋입니다. 서버 DB의 apiKey는 그대로이고, 브라우저에 저장된 쿠키만 없어집니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 054 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1MemberController.java`**
+
+```java
+10  import io.swagger.v3.oas.annotations.tags.Tag;
+11  import jakarta.validation.Valid;
+...
+86          rq.setCookie("apiKey", member.getApiKey());
+...
+99      @DeleteMapping("/logout")
+100     public RsData<Void> logout() {
+101         rq.deleteCookie("apiKey");
+102
+103         return new RsData<>(
+104                 "200-1",
+105                 "로그아웃 되었습니다."
+106         );
+107     }
+```
+
+- **[10~11]** `jakarta.servlet.http.Cookie`, `HttpServletResponse` import가 빠졌습니다. 48강(042)에서 쿠키 만드는 코드를 `Rq.setCookie`로 옮긴 뒤 남아 있던, 쓰이지 않는 import를 정리한 것입니다.
+- **[86]** 로그인은 그대로 `rq.setCookie`로 쿠키를 만듭니다. 로그아웃은 그 짝인 `rq.deleteCookie`를 씁니다.
+- **[99]** `@DeleteMapping("/logout")`: 클래스의 `@RequestMapping("/api/v1/members")`와 합쳐져 `DELETE /api/v1/members/logout`을 처리합니다.
+- **[100]** 돌려줄 데이터가 없으므로 `RsData<Void>`이고, [103~106]처럼 결과 코드와 메시지만 담는 생성자를 씁니다.
+- **[101]** 쿠키 삭제는 `Rq`에 맡깁니다. HttpOnly 쿠키는 프론트엔드가 지울 수 없으므로, 이 한 줄이 로그아웃의 핵심입니다.
+
+**② `Rq.java`**
+
+```java
+62      public void setCookie(String name, String value) {
+63          Cookie cookie = new Cookie(name, value);
+64          cookie.setPath("/");
+65          cookie.setHttpOnly(true);
+66
+67          resp.addCookie(cookie);
+68      }
+69
+70      public void deleteCookie(String name) {
+71          Cookie cookie = new Cookie(name, "");
+72          cookie.setPath("/");
+73          cookie.setHttpOnly(true);
+74          cookie.setMaxAge(0);
+75
+76          resp.addCookie(cookie);
+77      }
+```
+
+- **[71]** 같은 이름으로 값이 빈 쿠키를 만듭니다.
+- **[72~73]** `setCookie`([64~65])와 같은 `path`, `HttpOnly`를 줍니다. 로그인 때 만든 쿠키와 같은 쿠키를 가리키도록 속성을 맞추는 것입니다.
+- **[74]** `setMaxAge(0)`: 응답 헤더에 `Max-Age=0`이 붙습니다. 쿠키의 남은 수명이 0초라는 뜻이라 브라우저가 이 쿠키를 즉시 삭제합니다. (`setMaxAge`를 부르지 않은 `setCookie`의 쿠키에는 `Max-Age`가 없습니다.)
+- **[76]** 만든 쿠키를 응답에 추가하면 `Set-Cookie` 헤더로 나갑니다. 쿠키를 만들 때와 지울 때 모두 같은 통로(`Set-Cookie`)를 쓴다는 점이 44강 표의 "백엔드에서 조작 가능"입니다.
+- `setCookie`와 `deleteCookie`가 거의 같은 코드라는 점은 59강에서 정리합니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (25개)
