@@ -100,6 +100,7 @@
 | `064` | Ut.jwt.payload로 JWT payload를 Map으로 추출 (71강) |
 | `065` | AuthTokenService.payload로 엑세스 토큰의 id, username 추출 (72강) |
 | `066` | JWT 시크릿 키와 만료 시간을 application.yaml로 이동 (73강) |
+| `067` | 로그인 테스트에 accessToken 응답, 쿠키 검사 추가 (74강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -5126,3 +5127,67 @@ JWT를 "만들기만 하고 출력해 보던" 테스트를 "만들고, 검증하
 - **[34~38]** 테스트 클래스도 `@SpringBootTest`로 스프링이 관리하므로 `@Value`를 똑같이 쓸 수 있습니다. 테스트 `t2`, `t3`가 운영 코드와 같은 시크릿 키·만료 시간으로 JWT를 만들게 됩니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (29개)
+
+## 74강: 로그인 시 엑세스 토큰도 발급하기
+
+64강부터 만들어 온 엑세스 토큰을 드디어 실제 API에 붙입니다. 로그인에 성공하면 서버가 apiKey와 함께 **엑세스 토큰도** 돌려줍니다. 48·49강에서 apiKey를 응답 본문과 쿠키 두 곳에 담았던 것처럼, 엑세스 토큰도 응답 본문(`data.accessToken`, 앱용)과 `accessToken` 쿠키(웹용, `path=/`, `HttpOnly`) 두 곳에 담습니다. 로그아웃하면 `accessToken` 쿠키도 지웁니다.
+
+강의 제목처럼 **apiKey는 앞으로도 계속 씁니다.** 엑세스 토큰은 apiKey를 대신하는 것이 아니라 함께 발급되며, 두 값을 어떻게 나눠 쓰는지는 75강에서 `Rq.getActor`를 고치며 정합니다.
+
+74강은 커밋 두 개입니다. 로그인·로그아웃 테스트에 엑세스 토큰 검사를 먼저 추가하고(067), 로그인·로그아웃 API를 구현해 통과시킵니다(068).
+
+### 커밋 067: 로그인·로그아웃 테스트에 `accessToken` 응답·쿠키 검사 추가 (74강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/member/member/controller/ApiV1MemberControllerTest.java` | 로그인 테스트(`t2`)에 응답 본문 `data.accessToken`과 `accessToken` 쿠키 검사 추가, 로그아웃 테스트(`t6`)에 `accessToken` 쿠키 삭제 검사 추가 |
+
+구현보다 기대 동작을 먼저 테스트로 적는 커밋입니다. 로그인 API는 아직 엑세스 토큰을 만들지 않고 로그아웃도 `accessToken` 쿠키를 지우지 않으므로, 이 시점에는 로그인·로그아웃 테스트가 실패합니다(다음 커밋 068에서 통과시킵니다).
+
+#### 코드 상세 설명
+
+> 줄 번호는 067 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1MemberControllerTest.java`**
+
+```java
+95                  .andExpect(jsonPath("$.data.apiKey").value(member.getApiKey()))
+96                  .andExpect(jsonPath("$.data.accessToken").isNotEmpty())
+97                  .andExpect(
+98                          result -> {
+99                              Cookie apiKeyCookie = result.getResponse().getCookie("apiKey");
+100                             assertThat(apiKeyCookie.getValue()).isEqualTo(member.getApiKey());
+101                             assertThat(apiKeyCookie.getPath()).isEqualTo("/");
+102                             assertThat(apiKeyCookie.isHttpOnly()).isTrue();
+103
+104                             Cookie accessTokenCookie = result.getResponse().getCookie("accessToken");
+105                             assertThat(accessTokenCookie.getValue()).isNotBlank();
+106                             assertThat(accessTokenCookie.getPath()).isEqualTo("/");
+107                             assertThat(apiKeyCookie.isHttpOnly()).isTrue();
+108                         }
+109                 );
+...
+183                 .andExpect(result -> {
+184                     Cookie apiKeyCookie = result.getResponse().getCookie("apiKey");
+...
+189
+190                     Cookie accessTokenCookie = result.getResponse().getCookie("accessToken");
+191                     assertThat(accessTokenCookie.getValue()).isEmpty();
+192                     assertThat(accessTokenCookie.getMaxAge()).isEqualTo(0);
+193                     assertThat(accessTokenCookie.getPath()).isEqualTo("/");
+194                     assertThat(accessTokenCookie.isHttpOnly()).isTrue();
+195                 });
+```
+
+- **[95]** apiKey 검사는 그대로 둡니다. 엑세스 토큰이 생겨도 apiKey는 계속 응답에 담깁니다.
+- **[96]** 응답 본문에 `data.accessToken`이 있고 비어 있지 않아야 합니다. apiKey처럼 정확한 값과 비교하지 않는 이유는, 엑세스 토큰에는 발급 시각(`iat`)과 만료 시각(`exp`)이 들어가서 만들 때마다 값이 달라지기 때문입니다. 테스트에서 똑같은 값을 미리 알 수 없습니다.
+- **[104~107]** `accessToken` 쿠키도 있어야 하고, 값이 비어 있지 않고, `path=/`이어야 합니다(49강의 apiKey 쿠키와 같은 조건). 쿠키가 아예 없으면 `getCookie`가 `null`을 돌려주므로 [105]에서 `NullPointerException`으로 실패합니다.
+  - **[107]** `HttpOnly` 검사가 `accessTokenCookie`가 아니라 `apiKeyCookie`를 보고 있습니다. 원본 코드의 복사·붙여넣기 실수로 보이며, 실제로는 `accessToken` 쿠키의 `HttpOnly`가 검사되지 않습니다. 다만 구현에서 두 쿠키 모두 같은 `rq.setCookie`로 만들므로(068) `accessToken` 쿠키도 `HttpOnly`가 됩니다.
+- **[190~194]** 로그아웃(55강) 응답에는 `accessToken` 쿠키를 지우는 쿠키(값 빈 문자열, `Max-Age=0`, `path=/`, `HttpOnly`)도 있어야 합니다. 바로 위의 apiKey 쿠키 삭제 검사와 같은 내용입니다.
+
+**테스트 결과**: `./gradlew test` 29개 중 2개 실패
+
+- 실패: `ApiV1MemberControllerTest > 로그인`
+- 실패: `ApiV1MemberControllerTest > 로그아웃`
