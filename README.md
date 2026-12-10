@@ -23,6 +23,7 @@
 | Spring Boot | 4.2.0 | 4.2.0 |
 | Gradle | 9.8.2 | 9.9.3 |
 | springdoc-openapi | 3.2.0 | 3.2.1 |
+| jjwt | 0.13.0 | 0.13.0 |
 
 ## 진행 방식
 
@@ -90,6 +91,7 @@
 | `055` | SpringDocConfig에 @SecurityScheme 추가 (57강) |
 | `056` | 각 API 컨트롤러에 @SecurityRequirement 추가 (57강) |
 | `057` | Rq.deleteCookie가 setCookie를 재사용하도록 리팩토링 (59강) |
+| `058` | jjwt 의존성 추가, AuthTokenService와 테스트 뼈대 (64강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -4274,3 +4276,168 @@ OpenAPI 문서에 "이 API 서버는 `Authorization: Bearer ...` 방식으로 �
 - 쿠키 속성을 바꿀 일이 생겨도 이제 `setCookie` 한 곳만 고치면 되고, 로그인 쿠키와 삭제 쿠키의 속성이 어긋날 일이 없습니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (25개)
+
+# 3부: Access Token(JWT) (60강~)
+
+## 60강: apiKey는 리프레시 토큰으로, 엑세스 토큰(JWT)을 새로 도입 (커밋 없음)
+
+2부까지 인증은 전부 `apiKey` 하나로 했습니다. 로그인하면 apiKey를 받고, 요청마다 `Authorization` 헤더나 쿠키로 다시 보냅니다. 3부에서는 여기에 **엑세스 토큰**을 하나 더 도입합니다. 지금 쓰는 apiKey는 없애지 않고 **리프레시 토큰** 역할로 돌리고, 엑세스 토큰은 **JWT 방식**으로 만듭니다.
+
+**엑세스 토큰**
+
+- 서버가 클라이언트에게 발급하는 **임시 인증 정보**입니다. 주로 JWT(JSON Web Token)로 만듭니다.
+- 토큰 안에 **사용자 정보**(id, username 등)와 **만료 시간**이 들어 있습니다.
+- 클라이언트는 이후 요청 때 이 토큰을 `Authorization` 헤더에 넣어 보냅니다(쿠키로 보내도 됩니다. 47강에서 정한 "헤더와 쿠키 둘 다 받기"와 같은 방식입니다).
+- 서버는 토큰을 **검증**해서 사용자 인증 상태를 확인합니다.
+- 토큰이 만료되면 다시 발급받아야 하는데, 이때 **리프레시 토큰**을 씁니다.
+
+**JWT**
+
+- JSON Web Token의 줄임말로, 인터넷에서 정보를 안전하게 주고받기 위한 표준 방법입니다. 일종의 **디지털 신분증**입니다.
+- 사용자가 로그인하면 서버가 JWT를 발급합니다. 토큰에는 "누구인지", "언제까지 유효한지" 같은 정보가 들어 있습니다.
+- 클라이언트는 요청할 때마다 이 토큰으로 "나야!"라고 증명하고, 서버는 토큰을 확인해서 진짜 사용자인지 압니다.
+
+**엑세스 토큰과 리프레시 토큰 비교**
+
+| 구분 | 엑세스 토큰 | 리프레시 토큰 (우리의 apiKey) |
+|---|---|---|
+| 수명 | 짧음 (15분~1시간) | 김 (원하는 만큼 조절 가능) |
+| 폐기 가능 여부 | 불가능 (JWT 특성상) | 가능 (서버에서 삭제) |
+| 저장 위치 | 클라이언트 | 클라이언트/서버 |
+| 사용 목적 | API 요청 인증 | 새 엑세스 토큰 발급 (이것으로도 API 요청 인증 가능) |
+| 서버 부하 | 없음 (Stateless) | 있음 (토큰 검증에 DB 조회) |
+
+표를 읽는 요령은 이렇습니다. apiKey는 DB의 `member` 테이블에 저장되어 있으므로, 서버가 그 값을 지우거나 바꾸면 곧바로 무효가 됩니다(폐기 가능). 대신 확인할 때마다 DB를 봐야 합니다(서버 부하). 엑세스 토큰은 서버에 저장하지 않으므로 DB 조회가 없지만, 한 번 발급하면 만료 전까지 서버가 되돌릴 방법이 없습니다. 그래서 **엑세스 토큰은 수명을 짧게** 잡고, 만료되면 **수명이 긴 리프레시 토큰(apiKey)으로 새로 받는** 식으로 두 토큰을 함께 씁니다. 왜 엑세스 토큰은 DB 조회가 필요 없는지는 61~63강에서 차례로 설명합니다.
+
+## 61강: 지금은 인증할 때마다 회원 SELECT가 실행된다 (커밋 없음)
+
+현재 구조를 다시 봅니다. 인증이 필요한 요청이 오면 `Rq.getActor()`가 `Authorization` 헤더나 쿠키에서 apiKey를 꺼내고(51~52강), `memberService.findByApiKey(apiKey)`로 그 apiKey를 가진 회원을 찾습니다. 즉 **인증을 위해 매 요청마다** 아래와 같은 쿼리가 실행됩니다(강의의 표기 그대로입니다. 실제 컬럼 이름은 JPA가 정합니다).
+
+```sql
+SELECT * FROM member WHERE apiKey = ?
+```
+
+글 작성, 수정, 삭제, 댓글 작성, 내 정보 조회처럼 로그인한 회원이 누구인지 알아야 하는 요청은 전부 이 SELECT를 먼저 거칩니다. 요청이 많아질수록 인증만을 위한 DB 조회도 그만큼 늘어납니다.
+
+## 62강: apiKey 방식은 DB 조회가 꼭 필요하다 (커밋 없음)
+
+61강의 SELECT는 apiKey 방식에서 피할 수 없습니다. apiKey는 그 자체로는 아무 의미 없는 문자열이어서, **그 값이 유효한지(실제로 어떤 회원의 apiKey인지)는 DB에 저장된 값과 맞춰 봐야만** 알 수 있기 때문입니다.
+
+이 방식이 나쁜 것은 아닙니다. DB에서 지우거나 바꾸면 바로 무효로 만들 수 있다는 장점도 있습니다(60강 비교표의 "폐기 가능"). 다만 **매 요청마다 DB를 거치지 않아도 되는 더 좋은 방식**이 있고, 그것이 63강에서 볼 JWT 엑세스 토큰입니다.
+
+## 63강: 엑세스 토큰은 시크릿 키로 위조 여부를 안다 (커밋 없음)
+
+엑세스 토큰은 **서버만 아는 시크릿 키**를 바탕으로 만들어집니다. 서버는 시크릿 키만 있으면 클라이언트가 보낸 토큰이 **위조되었는지 판단**할 수 있습니다. 그래서 토큰을 **서버(메모리나 DB)에 저장해 둘 필요가 없습니다.**
+
+**엑세스 토큰 인증이 빠른 이유**
+
+- DB 조회가 필요 없습니다. 서버가 토큰을 직접 검증합니다.
+- 시크릿 키만으로 고객이 보낸 토큰의 진위를 판단할 수 있습니다.
+- 서버 메모리나 DB에 토큰을 저장할 필요가 없습니다.
+- 매번 DB에 접근하지 않으므로 속도가 빠릅니다.
+
+**위조지폐 확인에 비유하면**
+
+| 방법 | 어떻게 확인하나 | 속도 | 우리 코드에서 |
+|---|---|---|---|
+| 방법 1 | 지폐의 일련번호를 한국은행 DB에서 조회 | 느림 | `apiKey` (61~62강의 SELECT) |
+| 방법 2 | 위조지폐 전문가가 지폐 자체의 상태를 확인 | 빠름 | 앞으로 추가할 `accessToken` |
+
+**JWT가 왜 필요한지 단계별로**
+
+토큰에 회원 정보를 직접 담으면 DB를 볼 필요가 없어지지 않을까, 라는 생각에서 출발합니다.
+
+1. **`{id: 1}`만 담은 JSON**: id만으로는 회원의 이름, 권한 같은 정보를 모르므로 결국 SELECT가 필요합니다.
+2. **`{id: 1, username: "admin", name: "홍", roles: ["ADMIN"], profileImgUrl: ""}`처럼 충분히 담은 JSON**: 데이터가 충분해서 SELECT가 필요 없습니다. 그런데 **누군가 내용을 조작했는지 알 방법이 없습니다.** 클라이언트가 `id`를 2로 바꿔 보내면 서버는 그대로 믿을 수밖에 없습니다.
+3. **JWT = JSON + 서명**: 2단계의 JSON에 **시크릿 키로 만든 서명**을 붙입니다(강의 표기로 `createJWT({...}, "시크릿-키")`). 내용이 한 글자라도 바뀌면 서명이 맞지 않으므로 **조작 여부를 바로 확인**할 수 있습니다. 대신 서명에 쓰는 **시크릿 키가 유출되지 않도록** 관리해야 합니다. 키가 새면 누구나 "진짜 서명"이 붙은 토큰을 만들 수 있기 때문입니다.
+
+**서명은 "데이터가 조작되지 않았다는 증거"** 입니다. 옛날 편지에 비유하면 편지 내용이 JSON이고, 봉투에 찍는 인장이 시크릿 키로 만든 서명입니다. 인장이 온전하면 중간에 아무도 편지를 바꾸지 않았다는 뜻입니다.
+
+## 64강: jjwt 라이브러리 추가, `AuthTokenService` 뼈대 만들기
+
+63강까지 본 JWT를 실제로 만들 준비를 합니다. 자바에서 JWT를 만들고 검증하는 라이브러리로 **jjwt**를 추가하고, 토큰 관련 일을 맡을 서비스 `AuthTokenService`와 그 테스트 클래스 `AuthTokenServiceTest`를 만듭니다. 이번 강에서 서비스는 아직 비어 있고, 테스트는 "서비스 빈이 존재한다"만 확인합니다.
+
+JWT를 만들려면 다음이 필요합니다. 65강부터 하나씩 코드에 등장합니다.
+
+- **서명 키**(SecretKey): 63강의 시크릿 키입니다.
+- **서명 알고리즘**(SignatureAlgorithm): 시크릿 키로 서명을 계산하는 방법입니다.
+- **클레임**(Claims): 토큰에 담을 데이터입니다. 예) `{name="Paul", age=20}`
+- **생성 시간**(Issued At, `iat`)
+- **만료 시간**(Expiration Time, `exp`)
+
+### 커밋 058: jjwt 의존성 추가, `AuthTokenService`와 테스트 뼈대 (64강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `build.gradle.kts` | jjwt 라이브러리 3개(`jjwt-api`, `jjwt-impl`, `jjwt-jackson`, 모두 0.13.0) 추가 |
+| `src/main/java/com/back/domain/member/member/service/AuthTokenService.java` | 새 파일. 아직 아무 메서드도 없는 `@Service` 클래스 |
+| `src/test/java/com/back/domain/member/member/service/AuthTokenServiceTest.java` | 새 파일. "`AuthTokenService` 빈이 존재한다" 테스트 `t1` |
+
+JWT를 만들 라이브러리를 들여오고, 토큰 관련 기능이 들어갈 자리(`AuthTokenService`)와 그 테스트 클래스를 미리 만듭니다. jjwt 버전은 강의와 같은 0.13.0이며, 현재 최신입니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 058 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `build.gradle.kts`**
+
+```kotlin
+21  dependencies {
+...
+29  	runtimeOnly("com.h2database:h2")
+30  	annotationProcessor("org.projectlombok:lombok")
+31  	implementation("io.jsonwebtoken:jjwt-api:0.13.0")
+32  	runtimeOnly("io.jsonwebtoken:jjwt-impl:0.13.0")
+33  	runtimeOnly("io.jsonwebtoken:jjwt-jackson:0.13.0")
+```
+
+jjwt는 한 덩어리가 아니라 **역할별로 세 모듈**로 나뉘어 있고, 셋을 함께 넣어야 동작합니다. 먼저 Gradle의 두 설정 차이부터 봅니다.
+
+- `implementation`: 우리 코드를 **컴파일할 때도, 실행할 때도** 클래스패스에 들어갑니다. 우리 코드가 `import`해서 직접 쓰는 라이브러리는 여기에 둡니다.
+- `runtimeOnly`: **실행할 때(테스트 실행 포함)만** 클래스패스에 들어가고, 컴파일 때는 보이지 않습니다. 우리 코드가 직접 `import`하지는 않지만 실행 중에 필요한 라이브러리를 둡니다. 바로 위 **[29]** 의 H2 DB 드라이버가 같은 경우입니다. 우리 코드는 H2 클래스를 직접 쓰지 않고, 실행 시 JPA가 드라이버를 찾아 씁니다.
+
+- **[31]** `jjwt-api`: 우리가 코드에서 직접 쓰는 **공개 API**입니다. 65강부터 쓰는 `Jwts`, `Keys`, `Claims`, `ClaimsBuilder`가 모두 이 모듈에 있습니다. `import`해서 써야 하므로 `implementation`입니다.
+- **[32]** `jjwt-impl`: api의 **실제 구현**입니다. 우리 코드는 api의 인터페이스와 진입점(`Jwts.builder()` 등)만 부르고, 그 뒤에서 일하는 구현 클래스는 실행 시 api가 찾아서 씁니다. 그래서 컴파일 때는 필요 없고 `runtimeOnly`로 충분합니다. 이렇게 두면 구현 내부 클래스를 실수로 `import`해서 쓰는 일이 컴파일 단계에서 막힙니다. 우리 코드는 안정적인 api에만 의존하게 됩니다.
+- **[33]** `jjwt-jackson`: JWT의 헤더와 내용(클레임)은 JSON입니다. 이 모듈은 jjwt가 그 JSON을 만들고 읽을 때 **Jackson** 라이브러리를 쓰도록 연결해 줍니다. 이것도 우리 코드가 직접 부르지 않고 jjwt가 실행 중에 찾아 쓰므로 `runtimeOnly`입니다.
+
+**② `AuthTokenService.java`**
+
+```java
+1  package com.back.domain.member.member.service;
+2
+3  import org.springframework.stereotype.Service;
+4
+5  @Service
+6  public class AuthTokenService {
+7  }
+```
+
+- **[1]** `MemberService`와 같은 패키지에 둡니다. 엑세스 토큰은 회원 인증에 쓰는 것이고, 65강 노트대로 이 서비스는 `MemberService`에서만 쓸 예정입니다.
+- **[5]** `@Service`: 스프링이 이 클래스를 빈으로 등록합니다. 다른 곳에서 `@Autowired`나 생성자로 주입받을 수 있게 됩니다.
+- **[6~7]** 아직 메서드가 없습니다. 68강에서 `genAccessToken`이 들어옵니다.
+
+**③ `AuthTokenServiceTest.java`**
+
+```java
+12  @SpringBootTest
+13  @ActiveProfiles("test")
+14  @Transactional
+15  public class AuthTokenServiceTest {
+16      @Autowired
+17      private AuthTokenService authTokenService;
+18
+19      @Test
+20      @DisplayName("authTokenService 서비스가 존재한다.")
+21      void t1() {
+22          assertThat(authTokenService).isNotNull();
+23      }
+24  }
+```
+
+- **[12~14]** 18강부터 써 온 컨트롤러 테스트와 같은 설정입니다. `@SpringBootTest`로 스프링 애플리케이션 전체를 띄우고, `@ActiveProfiles("test")`로 테스트용 설정(`application-test.yaml`)을 쓰며, `@Transactional`로 테스트가 끝나면 DB 변경을 되돌립니다. 다만 서비스 테스트라서 HTTP 요청을 흉내 낼 `@AutoConfigureMockMvc`는 붙이지 않았습니다.
+- **[16~17]** 스프링이 만든 `AuthTokenService` 빈을 주입받습니다.
+- **[22]** 빈이 제대로 주입되었는지, 즉 **[5]** 의 `@Service`가 붙어 빈으로 등록되었는지 확인합니다. 클래스가 빈으로 등록되지 않았다면 주입 단계에서 테스트가 실패합니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (26개)
