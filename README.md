@@ -82,6 +82,7 @@
 | `047` | 쿠키 배열 null 검사를 Optional로 처리 (52강) |
 | `048` | 쿠키 값 꺼내는 로직을 Rq.getCookieValue로 분리 (52강) |
 | `049` | 헤더 값 꺼내는 로직을 Rq.getHeader로 분리 (52강) |
+| `050` | 샘플 회원 5명의 apiKey를 username과 같게 설정 (53강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -3081,7 +3082,7 @@ RequestScope 빈과 싱글톤 빈을 비교하면 다음과 같습니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (23개)
 
-# 2부: HTTP ONLY 쿠키 (41강~)
+# 2부: HTTP ONLY 쿠키 (41강~59강)
 
 ## 41강: apiKey를 어디에 저장할까, 일반 변수 vs 로컬 스토리지 (커밋 없음)
 
@@ -3713,5 +3714,76 @@ const response = await fetch("http://localhost:8080/api/v1/posts/1", {
   - **[48]** 헤더 값을 `Optional`로 감쌉니다. 헤더가 없으면 빈 `Optional`이 됩니다.
   - **[49]** 헤더가 있더라도 공백뿐이면 없는 것으로 칩니다(`filter`를 통과하지 못하면 빈 `Optional`).
   - **[50]** 비어 있으면 `defaultValue`를 돌려줍니다. 즉 "없음"과 "공백만 있음"을 똑같이 기본값으로 처리하며, 이는 기존 `null`/`isBlank` 검사와 같은 결과입니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (24개)
+
+## 53강: 샘플 회원은 apiKey를 username과 같게
+
+지금 회원의 apiKey는 `Member` 생성자에서 `UUID.randomUUID()`로 만든 무작위 문자열입니다. 보안에는 맞지만, 개발하면서 Postman이나 Swagger로 API를 호출해 볼 때는 불편합니다. 매번 로그인해서 길고 외우기 힘든 apiKey를 복사해 와야 하고, DB를 새로 만들 때마다 값이 바뀝니다.
+
+그래서 초기 데이터로 만드는 **샘플 회원 5명(`system`, `admin`, `user1`~`user3`)만큼은 apiKey를 username과 똑같이** 바꿉니다. 그러면 `Authorization: Bearer user1`처럼 아이디만 적어도 그 회원으로 인증됩니다. 개발 편의를 위한 조치이고, 운영 환경에서는 이러면 안 되므로 바로 다음 54강에서 조건을 겁니다.
+
+53강은 커밋 하나(050)입니다.
+
+### 커밋 050: 샘플 회원 5명의 apiKey를 username과 같게 설정 (53강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/entity/Member.java` | apiKey를 바꾸는 `modifyApiKey` 메서드 추가 (`lombok.Setter` import도 추가됐지만 쓰이지 않음) |
+| `src/main/java/com/back/global/initData/BaseInitData.java` | `work1`에서 샘플 회원을 만든 직후 `modifyApiKey(username)`으로 apiKey를 username으로 덮어씀 |
+
+이 커밋 이후 새로 만들어진 DB에서는 `system`, `admin`, `user1`, `user2`, `user3`의 apiKey가 각자의 username과 같습니다. 회원가입으로 새로 만든 회원은 여전히 UUID apiKey를 받습니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 050 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Member.java`**
+
+```java
+ 8  import lombok.Setter;
+...
+20      @Column(unique = true)
+21      private String apiKey;
+22
+23      public Member(String username, String password, String nickname) {
+...
+27          this.apiKey = UUID.randomUUID().toString();
+28      }
+...
+34      public void modifyApiKey(String apiKey) {
+35          this.apiKey = apiKey;
+36      }
+```
+
+- **[8]** `lombok.Setter` import가 추가됐지만 클래스에 `@Setter`는 붙지 않았습니다. 강의 원본 코드 그대로이며 동작과는 관계없습니다.
+- **[27]** 회원을 만들 때 apiKey는 여전히 UUID로 정해집니다. 이 커밋은 그 값을 **나중에 바꾸는** 방법만 추가합니다.
+- **[34~36]** `modifyApiKey`: apiKey를 새 값으로 바꾸는 메서드입니다. 모든 필드에 세터를 여는 `@Setter` 대신, "apiKey 변경"이라는 의도가 드러나는 이름의 메서드 하나만 엽니다.
+- **[20]** apiKey 컬럼은 `unique`입니다. 샘플 회원의 username도 서로 다르므로(username 역시 `unique`) apiKey를 username으로 바꿔도 겹치지 않습니다.
+
+**② `BaseInitData.java`**
+
+```java
+33      @Transactional
+34      public void work1() {
+35          if (memberService.count() > 0) return;
+36
+37          Member memberSystem = memberService.join("system", "1234", "시스템");
+38          memberSystem.modifyApiKey(memberSystem.getUsername());
+39
+40          Member memberAdmin = memberService.join("admin", "1234", "관리자");
+41          memberAdmin.modifyApiKey(memberAdmin.getUsername());
+...
+49          Member memberUser3 = memberService.join("user3", "1234", "유저3");
+50          memberUser3.modifyApiKey(memberUser3.getUsername());
+51      }
+```
+
+- **[37], [40], [49]** 전에는 `memberService.join(...)`의 반환값을 버렸는데, 이제 변수로 받습니다. `join`은 저장한 `Member`를 돌려줍니다.
+- **[38], [41], [50]** 받은 회원의 apiKey를 자기 username으로 바꿉니다. `user1`, `user2`도 같은 모양입니다.
+- **[33]** `work1`은 `@Transactional`이고 `self.work1()`로 프록시를 거쳐 호출됩니다. 그래서 저장된 엔티티의 필드를 바꾸기만 해도, 트랜잭션이 끝날 때 JPA가 변경을 감지해 UPDATE 쿼리로 DB에 반영합니다. 따로 `save`를 다시 부르지 않아도 되는 이유입니다.
+- **[35]** 회원이 하나라도 있으면 바로 빠져나갑니다. 즉 이 변경은 **회원 테이블이 비어 있을 때 새로 만드는 샘플 회원에만** 적용됩니다. 이미 만들어진 개발용 DB 파일(`db_dev`)에는 예전 UUID apiKey가 남아 있으므로, 바뀐 값을 보려면 DB 파일을 지우고 다시 실행해야 합니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (24개)
