@@ -97,6 +97,7 @@
 | `061` | AuthTokenService.genAccessToken 구현 (68강) |
 | `062` | 테스트에서 JWT 서명 검증 후 payload 추출 (69강) |
 | `063` | Ut.jwt.isValid로 JWT 유효성 검사 (70강) |
+| `064` | Ut.jwt.payload로 JWT payload를 Map으로 추출 (71강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -4891,5 +4892,80 @@ JWT를 "만들기만 하고 출력해 보던" 테스트를 "만들고, 검증하
 
 - **[85~89]** 66강에서 만든 `Ut.jwt.toString`으로 JWT를 만듭니다.
 - **[93~96]** 같은 `secret`으로 검증하면 `true`여야 합니다. 출력해서 눈으로 보던 것을 자동 검사로 바꾼 것입니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (29개)
+
+## 71강: `Map<String, Object>`를 돌려주는 `Ut.jwt.payload` 구현
+
+70강의 `isValid`는 "유효한가"만 알려 줍니다. 실제 인증에서는 유효한 토큰에서 **누구인지**(내용)를 꺼내야 합니다. 69강 테스트에서 직접 쓴 "파싱 → `getPayload()` → `LinkedHashMap`으로 옮기기"를 `Ut.jwt.payload(secret, jwtStr)`로 옮깁니다. 유효하면 내용을 담은 `Map`, 유효하지 않으면 `null`을 돌려줍니다.
+
+### 커밋 064: `Ut.jwt.payload`로 JWT payload를 `Map`으로 추출 (71강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/standard/util/Ut.java` | `Ut.jwt.payload(secret, jwtStr)` 추가. 검증에 성공하면 내용을 `LinkedHashMap`으로, 실패하면 `null` 반환 |
+| `src/test/java/com/back/domain/member/member/service/AuthTokenServiceTest.java` | `t3`에 `Ut.jwt.payload`로 꺼낸 내용이 처음 넣은 Map을 포함하는지 검사 추가 |
+
+이제 `Ut.jwt`에 만들기(`toString`), 검사하기(`isValid`), 꺼내기(`payload`)가 모두 갖춰집니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 064 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Ut.java`**
+
+```java
+11  import java.util.LinkedHashMap;
+...
+55          public static Map<String, Object> payload(String secret, String jwtStr) {
+56              SecretKey secretKey = Keys.hmacShaKeyFor(secret.getBytes());
+57
+58              try {
+59                  return new LinkedHashMap<>(
+60                          Jwts.parser()
+61                                  .verifyWith(secretKey)
+62                                  .build()
+63                                  .parseSignedClaims(jwtStr)
+64                                  .getPayload()
+65                  );
+66              } catch (Exception e) {
+67                  return null;
+68              }
+69          }
+```
+
+- **[55]** 돌려주는 타입이 jjwt의 `Claims`가 아니라 자바 기본 `Map<String, Object>`입니다. 65강 설계처럼 jjwt는 `Ut.jwt` 안에서만 쓰기 때문에, 이 함수를 부르는 쪽(다음 강의 `AuthTokenService`)은 jjwt 타입을 몰라도 됩니다.
+- **[56]** `isValid`와 같은 방식으로 키를 만듭니다.
+- **[59~65]** 69강 테스트의 코드를 한 덩어리로 합친 것입니다. 서명을 검증하며 파싱하고(`verifyWith` → `parseSignedClaims`), 내용(`getPayload()`)을 꺼내, 새 `LinkedHashMap`에 옮겨 담아 바로 돌려줍니다. 검증을 통과한 경우에만 이 `return`에 도달합니다.
+- **[66~68]** 위조·만료·형식 오류로 예외가 나면 `null`을 돌려줍니다. 호출하는 쪽은 "`null`이면 유효하지 않은 토큰"으로 판단하면 되므로, `isValid`를 따로 먼저 부를 필요가 없습니다.
+
+**② `AuthTokenServiceTest.java`**
+
+```java
+84      void t3() {
+85          Map<String, Object> payload = Map.of("name", "Paul", "age", 23);
+86
+87          String jwt = Ut.jwt.toString(
+88                  secret,
+89                  expireSeconds,
+90                  payload
+91          );
+...
+95          assertThat(
+96                  Ut.jwt.isValid(secret, jwt)
+97          )
+98                  .isTrue();
+99
+100         Map<String, Object> parsedPayload = Ut.jwt.payload(secret, jwt);
+101
+102         assertThat(parsedPayload).containsAllEntriesOf(payload);
+103     }
+```
+
+- **[85]** 69강의 `t2`와 같은 이유로, 넣을 내용을 변수로 빼 둡니다.
+- **[100]** 새 함수로 내용을 꺼냅니다.
+- **[102]** 넣은 `name`, `age`가 모두 들어 있어야 합니다. 꺼낸 Map에는 `iat`, `exp`도 있으므로 `containsAllEntriesOf`로 비교합니다(69강과 같음).
 
 **테스트 결과**: `./gradlew test` 전체 통과 (29개)
