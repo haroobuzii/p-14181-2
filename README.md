@@ -87,6 +87,7 @@
 | `052` | AppConfig의 static 필드를 세터 주입으로 채우도록 변경 (54강) |
 | `053` | 로그아웃 API 테스트 추가 (55강) |
 | `054` | 로그아웃 API와 Rq.deleteCookie 구현 (55강) |
+| `055` | SpringDocConfig에 @SecurityScheme 추가 (57강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -4055,5 +4056,72 @@ pm.collectionVariables.set("apiKey", "");
 - **[74]** `setMaxAge(0)`: 응답 헤더에 `Max-Age=0`이 붙습니다. 쿠키의 남은 수명이 0초라는 뜻이라 브라우저가 이 쿠키를 즉시 삭제합니다. (`setMaxAge`를 부르지 않은 `setCookie`의 쿠키에는 `Max-Age`가 없습니다.)
 - **[76]** 만든 쿠키를 응답에 추가하면 `Set-Cookie` 헤더로 나갑니다. 쿠키를 만들 때와 지울 때 모두 같은 통로(`Set-Cookie`)를 쓴다는 점이 44강 표의 "백엔드에서 조작 가능"입니다.
 - `setCookie`와 `deleteCookie`가 거의 같은 코드라는 점은 59강에서 정리합니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (25개)
+
+## 56강: 쿠키 덕분에 OpenAPI 문서에서도 로그인·로그아웃 (커밋 없음)
+
+코드는 바꾸지 않고, 55강까지 만든 쿠키 로그인/로그아웃이 **OpenAPI 문서(Swagger UI, http://localhost:8080/swagger-ui/index.html)** 에서도 그대로 동작하는 것을 확인합니다. Swagger UI는 브라우저에서 돌아가는 페이지이고, 거기서 누르는 "Try it out → Execute"도 브라우저가 보내는 요청입니다. 그래서 44~45강에서 본 것처럼 쿠키가 자동으로 저장되고 자동으로 전송됩니다.
+
+크롬 개발자 도구의 Application 탭 → Cookies에서 다음 순서로 확인합니다.
+
+1. 처음에는 `apiKey` 쿠키가 당연히 없습니다.
+2. Swagger UI에서 로그인 API(`POST /api/v1/members/login`)를 실행하면 응답의 `Set-Cookie`로 **`apiKey` 쿠키가 생깁니다.**
+3. 그 상태에서 글 작성 API(`POST /api/v1/posts`)를 실행하면, 따로 apiKey를 입력하지 않았는데도 **글이 작성됩니다.** 브라우저가 `apiKey` 쿠키를 `Cookie` 헤더에 넣어 보냈고, 51강의 `getActor`가 `Authorization` 헤더가 없으니 쿠키에서 apiKey를 찾았기 때문입니다.
+4. 로그아웃 API(`DELETE /api/v1/members/logout`)를 실행하면 `Max-Age=0` 쿠키가 내려와 **`apiKey` 쿠키가 삭제됩니다.**
+
+쿠키 방식 덕분에 API 문서 페이지가 그대로 "로그인되는 테스트 도구"가 된 셈입니다.
+
+## 57강: `@SecurityScheme`으로 OpenAPI 문서에 로그인 기능 넣기
+
+56강에서는 로그인 API를 실행해 쿠키를 받는 방법으로 Swagger UI에서 인증했습니다. 하지만 이 서버는 47강에서 정한 대로 **`Authorization` 헤더**로도 인증을 받습니다. 앱 같은 클라이언트가 쓰는 이 경로는 쿠키가 아니라 요청마다 `Authorization: Bearer <apiKey>` 헤더를 붙여야 하는데, Swagger UI의 각 API 화면에는 이 헤더를 넣을 칸이 없습니다.
+
+**`@SecurityScheme`** 은 이 문제를 풀어 주는 어노테이션입니다. 강의 노트의 정의대로, OpenAPI 문서에서 실제 요청을 테스트할 때 **HTTP 요청의 `Authorization` 헤더에 들어갈 값을 문서 화면에서 직접 설정할 수 있게** 해 줍니다. 이 어노테이션으로 인증 방식을 선언하면 Swagger UI 오른쪽 위에 **`Authorize` 버튼(로그인 버튼)** 이 생기고, 거기에 apiKey를 한 번 입력해 두면 요청마다 `Authorization` 헤더가 붙습니다. 53강에서 샘플 회원의 apiKey를 username과 같게 해 두었으므로 `user1`처럼 아이디만 입력해도 됩니다.
+
+다만 인증 방식을 선언한 것만으로는 부족하고, **어느 API가 그 인증 정보를 쓸지**도 표시해야 합니다. 그것이 `@SecurityRequirement`입니다.
+
+57강은 커밋 두 개입니다. `SpringDocConfig`에 `@SecurityScheme`을 추가해 Authorize 버튼을 만들고(055), 각 API 컨트롤러에 `@SecurityRequirement(name = "bearerAuth")`를 붙여 입력한 값이 실제 요청에 쓰이게 합니다(056).
+
+### 커밋 055: `SpringDocConfig`에 `@SecurityScheme` 추가 (57강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/springDoc/SpringDocConfig.java` | 이름이 `bearerAuth`인 HTTP Bearer 인증 방식을 `@SecurityScheme`으로 선언 |
+
+OpenAPI 문서에 "이 API 서버는 `Authorization: Bearer ...` 방식으로 인증한다"는 정보를 추가합니다. 그 결과 Swagger UI에 **Authorize 버튼**이 생깁니다. 아직 어느 API에도 이 인증을 쓰라고 지정하지 않았으므로, 입력한 값이 요청에 실리게 되는 것은 다음 커밋(056)부터입니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 055 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `SpringDocConfig.java`**
+
+```java
+ 4  import io.swagger.v3.oas.annotations.enums.SecuritySchemeType;
+...
+ 6  import io.swagger.v3.oas.annotations.security.SecurityScheme;
+...
+11  @Configuration
+12  @OpenAPIDefinition(
+13          info = @Info(
+...
+18  )
+19  @SecurityScheme(
+20          name = "bearerAuth",
+21          type = SecuritySchemeType.HTTP,
+22          bearerFormat = "JWT",
+23          scheme = "bearer"
+24  )
+25  public class SpringDocConfig {
+```
+
+- **[12~18]** 기존 `@OpenAPIDefinition`(문서 제목·버전·설명)은 그대로입니다. `@SecurityScheme`도 같은 설정 클래스에 붙여 문서 전체에 대한 정보로 등록합니다.
+- **[19]** `@SecurityScheme`: OpenAPI 문서에 인증 방식 하나를 선언합니다. 이 선언이 있으면 Swagger UI가 Authorize 버튼과 입력 창을 만들어 줍니다.
+- **[20]** `name = "bearerAuth"`: 이 인증 방식의 이름입니다. 다음 커밋에서 컨트롤러가 `@SecurityRequirement(name = "bearerAuth")`로 이 이름을 가리킵니다. 두 곳의 이름이 같아야 연결됩니다.
+- **[21]** `type = SecuritySchemeType.HTTP`: HTTP 표준 `Authorization` 헤더를 쓰는 인증이라는 뜻입니다.
+- **[23]** `scheme = "bearer"`: `Authorization` 헤더 값을 `Bearer <값>` 형식으로 보낸다는 뜻입니다. Swagger UI의 입력 창에는 apiKey만 넣으면 되고 `Bearer ` 접두사는 붙여서 보내 줍니다. 서버 쪽 `Rq.getActor`도 `Bearer `로 시작하는 헤더를 기대하므로(51~52강) 형식이 맞습니다.
+- **[22]** `bearerFormat = "JWT"`: 토큰이 어떤 형식인지 알려 주는 설명용 값입니다. 지금 우리 apiKey는 JWT가 아니지만, 60강부터 JWT 엑세스 토큰을 도입할 예정이라 강의 원본도 이렇게 적어 둡니다. 요청 동작에는 영향을 주지 않습니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (25개)
