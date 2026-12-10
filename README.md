@@ -99,6 +99,7 @@
 | `063` | Ut.jwt.isValid로 JWT 유효성 검사 (70강) |
 | `064` | Ut.jwt.payload로 JWT payload를 Map으로 추출 (71강) |
 | `065` | AuthTokenService.payload로 엑세스 토큰의 id, username 추출 (72강) |
+| `066` | JWT 시크릿 키와 만료 시간을 application.yaml로 이동 (73강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -5052,5 +5053,76 @@ JWT를 "만들기만 하고 출력해 보던" 테스트를 "만들고, 검증하
 - **[110]** 68강에서처럼 `user1`의 엑세스 토큰을 만듭니다.
 - **[116]** 그 토큰을 `payload`로 다시 읽습니다.
 - **[118~124]** 꺼낸 내용에 `user1`의 `id`와 `username`이 있어야 합니다. 즉 "토큰만 보고 누구인지 알 수 있다"는 67강의 내용을 코드로 확인하는 테스트입니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (29개)
+
+## 73강: JWT 시크릿 키와 엑세스 토큰 만료 기간을 설정 파일에서 관리
+
+72강까지 시크릿 키와 만료 시간은 `AuthTokenService`와 테스트 클래스에 **같은 값이 각각 문자열로 적혀** 있었습니다. 둘 중 하나만 바꾸면 값이 어긋나고, 값을 바꾸려면 자바 코드를 고쳐야 합니다. 이번 강에서는 두 값을 `application.yaml`의 `custom` 항목으로 옮기고, 스프링의 `@Value`로 필드에 주입받습니다.
+
+옮기면서 값도 바뀝니다. 엑세스 토큰 만료 시간은 1년에서 **20분**으로 줄어듭니다. 엑세스 토큰은 서버가 저장하지 않으니 한 번 발급되면 만료 전까지 되돌릴 수 없으므로, 짧게 두는 것입니다. 짧아진 수명은 74·75강에서 apiKey를 계속 쓰는 이유와도 이어집니다.
+
+### 커밋 066: JWT 시크릿 키와 만료 시간을 `application.yaml`로 이동 (73강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/resources/application.yaml` | `custom.jwt.secretKey`, `custom.accessToken.expirationSeconds`(20분) 추가 |
+| `src/main/java/com/back/domain/member/member/service/AuthTokenService.java` | 하드코딩한 `secret`, `expireSeconds` 대신 `@Value`로 설정값 주입 |
+| `src/test/java/com/back/domain/member/member/service/AuthTokenServiceTest.java` | 테스트도 같은 설정값을 `@Value`로 주입받도록 변경 |
+
+이제 시크릿 키와 만료 시간은 설정 파일 한곳에서만 정해지고, 운영 코드와 테스트가 같은 값을 씁니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 066 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `application.yaml`**
+
+```yaml
+27      org.springframework.transaction.interceptor: TRACE
+28  custom:
+29    jwt:
+30      secretKey: abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz0123456789
+31    accessToken:
+32      expirationSeconds: "#{60*20}"
+```
+
+- **[28]** `custom`은 스프링이 미리 정해 둔 항목이 아니라, 우리 앱만의 설정을 모아 두려고 새로 만든 이름입니다. `spring`, `logging` 같은 스프링 설정과 섞이지 않게 따로 묶습니다.
+- **[29~30]** YAML은 들여쓰기로 계층을 표현하므로, 이 값의 전체 이름은 `custom.jwt.secretKey`입니다. 72강까지 쓰던 키보다 깁니다.
+- **[31~32]** 전체 이름은 `custom.accessToken.expirationSeconds`입니다. 값 `#{60*20}`은 스프링의 **SpEL(Spring Expression Language) 식**으로, `@Value`로 주입될 때 계산되어 `1200`(초), 즉 **20분**이 됩니다. 계산식으로 적으면 "몇 분인지"가 한눈에 보입니다. YAML에서 `#`은 주석 기호이므로 값 전체를 따옴표로 감쌉니다.
+- 이 파일은 `dev`, `test` 프로필 어디서나 공통으로 읽히는 기본 설정 파일이므로, 테스트(`@ActiveProfiles("test")`)에서도 같은 값이 쓰입니다.
+
+**② `AuthTokenService.java`**
+
+```java
+ 5  import org.springframework.beans.factory.annotation.Value;
+...
+12      @Value("${custom.accessToken.expirationSeconds}")
+13      private int expireSeconds;
+14
+15      @Value("${custom.jwt.secretKey}")
+16      private String secret;
+```
+
+- **[5]** `@Value`는 `org.springframework.beans.factory.annotation` 패키지의 어노테이션입니다. (Lombok에도 같은 이름의 `@Value`가 있으니 import를 헷갈리지 않아야 합니다.)
+- **[12~13]** `@Value("${...}")`는 "설정 파일에서 이 이름의 값을 찾아 이 필드에 넣어라"라는 뜻입니다. `${}` 안에 [31~32]의 전체 이름을 적습니다. 설정값은 문자열이지만 필드 타입이 `int`이므로 스프링이 숫자로 바꿔 넣습니다.
+- **[15~16]** 시크릿 키도 같은 방식입니다.
+- 72강에서는 `private final`이었지만 이제 `final`이 없습니다. 스프링이 객체를 만든 **뒤에** 필드에 값을 채워 넣기 때문입니다. 나머지 메서드(`genAccessToken`, `payload`)는 필드 이름이 같으므로 그대로입니다.
+
+**③ `AuthTokenServiceTest.java`**
+
+```java
+11  import org.springframework.beans.factory.annotation.Value;
+...
+34      @Value("${custom.accessToken.expirationSeconds}")
+35      private int expireSeconds;
+36
+37      @Value("${custom.jwt.secretKey}")
+38      private String secret;
+```
+
+- **[34~38]** 테스트 클래스도 `@SpringBootTest`로 스프링이 관리하므로 `@Value`를 똑같이 쓸 수 있습니다. 테스트 `t2`, `t3`가 운영 코드와 같은 시크릿 키·만료 시간으로 JWT를 만들게 됩니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (29개)
