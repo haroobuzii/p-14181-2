@@ -84,6 +84,7 @@
 | `049` | 헤더 값 꺼내는 로직을 Rq.getHeader로 분리 (52강) |
 | `050` | 샘플 회원 5명의 apiKey를 username과 같게 설정 (53강) |
 | `051` | AppConfig 추가, 운영 모드가 아닐 때만 apiKey를 username으로 (54강) |
+| `052` | AppConfig의 static 필드를 세터 주입으로 채우도록 변경 (54강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -3873,5 +3874,41 @@ const response = await fetch("http://localhost:8080/api/v1/posts/1", {
 - **[39]** `AppConfig.isNotProd()`: `Environment`를 주입받지 않고도 클래스 이름으로 바로 프로필을 확인합니다. 운영이 아닐 때만 apiKey를 username으로 바꿉니다.
 - **[42~43], [54~55]** `admin`, `user1`~`user3`은 조건 붙은 줄이 **추가만 되고 기존 줄(조건 없는 `modifyApiKey`)이 남아 있습니다.** 강의 원본 코드 그대로입니다. 그래서 엄밀히는 `system`만 운영 모드에서 apiKey 변경을 건너뛰고, 나머지 넷은 운영 모드에서도 바뀝니다. 개발·테스트 모드에서는 같은 값을 두 번 넣을 뿐이라 결과가 같습니다.
 - `BaseInitData`의 `work1`은 앱이 다 뜬 뒤 실행되는 `ApplicationRunner`에서 호출되므로, 그 시점에는 `AppConfig` 빈이 이미 만들어져 static 필드가 채워져 있습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (24개)
+
+### 커밋 052: `AppConfig`의 static 필드를 세터 주입으로 채우기 (54강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/app/AppConfig.java` | 생성자 대신 `@Autowired`가 붙은 `setEnvironment` 세터에서 static 필드에 대입 |
+
+static 필드에 값을 넣는 또 다른 방법인 **세터 주입**으로 바꿉니다. 동작은 051과 같습니다. 강의 노트는 두 방법을 모두 소개하며, 어느 쪽이든 롬복으로는 만들 수 없어 직접 작성해야 한다고 정리합니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 052 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `AppConfig.java`**
+
+```java
+ 3  import org.springframework.beans.factory.annotation.Autowired;
+...
+ 7  @Configuration
+ 8  public class AppConfig {
+ 9      private static Environment environment;
+10
+11      @Autowired
+12      public void setEnvironment(Environment environment) {
+13          AppConfig.environment = environment;
+14      }
+```
+
+- **[11]** `@Autowired`를 메서드에 붙이면, 스프링이 빈을 만든 뒤 이 메서드를 호출하면서 파라미터에 맞는 빈(`Environment`)을 넣어 줍니다. 이것이 세터 주입입니다.
+- **[12]** 세터 자체에는 **`static`을 붙이지 않습니다.** 강의 노트의 순서 그대로, ① static 필드를 선언하고 ② static이 아닌 세터를 만들고 ③ 세터에 `@Autowired`를 붙이면 ④ 스프링이 빈을 만들 때 세터를 호출해 static 필드가 채워집니다. 스프링의 주입은 빈 객체를 대상으로 하므로 static 메서드에는 주입이 일어나지 않습니다.
+- **[13]** 하는 일은 051의 생성자와 같습니다. 받은 `Environment`를 static 필드에 대입합니다.
+- 생성자가 사라졌으므로 이제 `AppConfig`는 기본 생성자로 만들어집니다. `isDev()`, `isNotProd()` 등 나머지 메서드는 그대로입니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (24개)
