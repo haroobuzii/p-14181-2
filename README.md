@@ -98,6 +98,7 @@
 | `062` | 테스트에서 JWT 서명 검증 후 payload 추출 (69강) |
 | `063` | Ut.jwt.isValid로 JWT 유효성 검사 (70강) |
 | `064` | Ut.jwt.payload로 JWT payload를 Map으로 추출 (71강) |
+| `065` | AuthTokenService.payload로 엑세스 토큰의 id, username 추출 (72강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -4967,5 +4968,89 @@ JWT를 "만들기만 하고 출력해 보던" 테스트를 "만들고, 검증하
 - **[85]** 69강의 `t2`와 같은 이유로, 넣을 내용을 변수로 빼 둡니다.
 - **[100]** 새 함수로 내용을 꺼냅니다.
 - **[102]** 넣은 `name`, `age`가 모두 들어 있어야 합니다. 꺼낸 Map에는 `iat`, `exp`도 있으므로 `containsAllEntriesOf`로 비교합니다(69강과 같음).
+
+**테스트 결과**: `./gradlew test` 전체 통과 (29개)
+
+## 72강: `authTokenService.payload` 도입
+
+68강의 `genAccessToken`이 회원 정보(`id`, `username`)를 엑세스 토큰으로 만드는 함수라면, 이번에는 그 반대로 **엑세스 토큰에서 회원 정보를 되찾는** `payload(accessToken)`을 `AuthTokenService`에 만듭니다. 내부에서는 71강의 `Ut.jwt.payload`를 쓰고, 꺼낸 내용 중 엑세스 토큰에 필요한 `id`와 `username`만 골라 돌려줍니다.
+
+두 함수가 같은 시크릿 키와 만료 시간을 써야 하므로, `genAccessToken` 안에 직접 적혀 있던 값도 클래스 필드로 뺍니다.
+
+### 커밋 065: `AuthTokenService.payload`로 엑세스 토큰의 `id`, `username` 추출 (72강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/service/AuthTokenService.java` | 시크릿 키·만료 시간을 필드(`secret`, `expireSeconds`)로 분리, `payload(accessToken)` 추가 |
+| `src/test/java/com/back/domain/member/member/service/AuthTokenServiceTest.java` | `t4`에서 `genAccessToken`으로 만든 토큰을 `payload`로 다시 읽어 `user1`의 `id`, `username`이 나오는지 검사 |
+
+엑세스 토큰을 "만들고(68강) 다시 읽는" 왕복이 `AuthTokenService` 수준에서 완성됩니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 065 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `AuthTokenService.java`**
+
+```java
+11      private final int expireSeconds = 60 * 60 * 24 * 365;
+12      private final String secret = "abcdefghijklmnopqrstuvwxyz1234567890abcdefghijklmnopqrstuvwxyz1234567890";
+13
+14      public String genAccessToken(Member member) {
+15          long id = member.getId();
+16          String username = member.getUsername();
+17
+18          return Ut.jwt.toString(
+19                  secret,
+20                  expireSeconds,
+21                  Map.of("id", id, "username", username)
+22          );
+23      }
+24
+25      public Map<String, Object> payload(String accessToken) {
+26          Map<String, Object> parsedPayload = Ut.jwt.payload(secret, accessToken);
+27
+28          if (parsedPayload == null) return null;
+29
+30          int id = (int) parsedPayload.get("id");
+31          String username = (String) parsedPayload.get("username");
+32
+33          return Map.of("id", id, "username", username);
+34      }
+```
+
+- **[11~12]** 68강에서 `genAccessToken`의 인자로 바로 적었던 만료 시간(1년)과 시크릿 키를 필드로 뺍니다. 토큰을 만들 때와 읽을 때 **반드시 같은 시크릿 키**를 써야 하므로 한곳에 두는 것입니다. 이 값들은 다음 강(73강)에서 설정 파일로 옮깁니다.
+- **[19~20]** `genAccessToken`은 같은 값을 필드에서 가져다 쓸 뿐 동작은 그대로입니다.
+- **[26]** 71강의 `Ut.jwt.payload`로 서명을 검증하며 내용을 꺼냅니다.
+- **[28]** 위조됐거나 만료된 토큰이면 `Ut.jwt.payload`가 `null`을 돌려주므로, 여기서도 그대로 `null`을 돌려줍니다.
+- **[30~31]** `Map<String, Object>`에서 꺼낸 값은 `Object` 타입이라 원래 타입으로 **형 변환(캐스팅)** 합니다. 토큰을 만들 때 [15]에서 `long`으로 넣었지만, JWT 안에서는 JSON 숫자로 저장되었다가 읽힐 때 `Integer`로 돌아오므로 `(int)`로 꺼냅니다. 회원 `id`가 원래 `int`이기도 합니다.
+- **[33]** `iat`, `exp` 같은 JWT 자체 정보는 빼고, 엑세스 토큰의 내용인 `id`와 `username`만 담아 돌려줍니다. 호출하는 쪽은 "이 토큰이 누구의 것인가"만 알면 되기 때문입니다.
+
+**② `AuthTokenServiceTest.java`**
+
+```java
+106     @DisplayName("authTokenService.genAccessToken(member); authTokenService.payload(accessToken);")
+107     void t4() {
+108         Member memberUser1 = memberService.findByUsername("user1").get();
+109
+110         String accessToken = authTokenService.genAccessToken(memberUser1);
+...
+116         Map<String, Object> parsedPayload = authTokenService.payload(accessToken);
+117
+118         assertThat(parsedPayload)
+119                 .containsAllEntriesOf(
+120                         Map.of(
+121                                 "id", memberUser1.getId(),
+122                                 "username", memberUser1.getUsername()
+123                         )
+124                 );
+125     }
+```
+
+- **[110]** 68강에서처럼 `user1`의 엑세스 토큰을 만듭니다.
+- **[116]** 그 토큰을 `payload`로 다시 읽습니다.
+- **[118~124]** 꺼낸 내용에 `user1`의 `id`와 `username`이 있어야 합니다. 즉 "토큰만 보고 누구인지 알 수 있다"는 67강의 내용을 코드로 확인하는 테스트입니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (29개)
