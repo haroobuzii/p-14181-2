@@ -95,6 +95,7 @@
 | `059` | jjwt로 JWT를 생성하는 테스트 추가 (65강) |
 | `060` | Ut.jwt.toString 유틸로 JWT 생성 (66강) |
 | `061` | AuthTokenService.genAccessToken 구현 (68강) |
+| `062` | 테스트에서 JWT 서명 검증 후 payload 추출 (69강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -4742,5 +4743,80 @@ jjwt는 한 덩어리가 아니라 **역할별로 세 모듈**로 나뉘어 있�
 - **[84]** 그 회원의 엑세스 토큰을 만듭니다.
 - **[86]** 토큰 문자열이 비어 있지 않은지 확인합니다.
 - **[88]** 콘솔에 토큰을 출력합니다. 출력된 토큰을 [jwt.is](https://jwt.is/)에 넣어 보면 내용에 `user1`의 `id`, `username`과 `iat`, `exp`가 들어 있는 것을 볼 수 있습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (29개)
+
+## 69강: JWT 유효성 체크와 payload 추출
+
+68강까지는 JWT를 **만드는** 쪽만 다뤘습니다. 하지만 엑세스 토큰은 클라이언트가 다시 보내 왔을 때 서버가 **검증하고 내용을 꺼낼 수 있어야** 쓸모가 있습니다. 63강에서 본 것처럼, 서버는 토큰을 저장해 두지 않고 시크릿 키 하나만으로 "우리가 발급한 토큰인지"를 판단합니다. 이번 강에서는 그 과정을 jjwt로 직접 해 봅니다.
+
+65강의 테스트 `t2`(jjwt로 JWT 직접 생성)에 "만든 JWT를 같은 시크릿 키로 파싱하면 서명 검증이 통과하고, 넣었던 내용(payload)이 그대로 나온다"는 검사를 덧붙입니다. 아직 운영 코드는 바뀌지 않으며, 이 강에서 확인한 jjwt 사용법을 70·71강에서 `Ut.jwt`의 함수로 옮깁니다.
+
+### 커밋 062: 테스트에서 JWT 서명 검증 후 payload 추출 (69강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/member/member/service/AuthTokenServiceTest.java` | `t2`에서 만든 JWT를 `Jwts.parser()`로 검증·파싱하고, 꺼낸 payload가 처음 넣은 `{name=Paul, age=23}`을 포함하는지 검사. 기존 `System.out.println` 제거 |
+
+JWT를 "만들기만 하고 출력해 보던" 테스트를 "만들고, 검증하고, 내용을 되찾는" 테스트로 바꿉니다. 테스트 코드만 바뀌는 커밋입니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 062 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `AuthTokenServiceTest.java`**
+
+```java
+ 5  import io.jsonwebtoken.Claims;
+...
+18  import java.util.LinkedHashMap;
+...
+42      @Test
+43      @DisplayName("jjwt 최신 방식으로 JWT 생성, {name=\"Paul\", age=23}, 그리고 payload 추출")
+44      void t2() {
+...
+48          byte[] keyBytes = secret.getBytes(StandardCharsets.UTF_8);
+49          SecretKey secretKey = Keys.hmacShaKeyFor(keyBytes);
+...
+55          Map<String, Object> payload = Map.of(
+56                  "name", "Paul",
+57                  "age", 23
+58          );
+59
+60          String jwt = Jwts.builder()
+61                  .claims(payload) // 내용
+62                  .issuedAt(issuedAt) // 생성날짜
+63                  .expiration(expiration) // 만료날짜
+64                  .signWith(secretKey) // 키 서명
+65                  .compact();
+66
+67          assertThat(jwt).isNotBlank();
+68
+69          // 키가 유효한지 테스트
+70          Claims claims = Jwts.parser()
+71                  .verifyWith(secretKey)
+72                  .build()
+73                  .parseSignedClaims(jwt)
+74                  .getPayload();
+75
+76          Map<String, Object> parsedPayload = new LinkedHashMap<>(claims);
+77
+78          assertThat(parsedPayload)
+79                  .containsAllEntriesOf(payload);
+80      }
+```
+
+- **[55~58]** 토큰에 넣을 내용을 `payload` 변수로 먼저 뽑아 둡니다. 예전에는 `.claims(Map.of(...))` 안에 바로 썼지만, 나중에 [78~79]에서 "넣은 것과 꺼낸 것이 같은지" 비교하려면 원본이 변수로 남아 있어야 합니다.
+- **[61]** 그래서 `claims(...)`에는 이 변수를 넘깁니다. 만드는 방식 자체는 65강과 같습니다.
+- **[70~74]** JWT를 **읽는** jjwt 코드입니다. 만들 때의 `Jwts.builder()`와 짝을 이룹니다.
+  - **[70]** `Jwts.parser()`: 파서 설정을 시작합니다.
+  - **[71]** `verifyWith(secretKey)`: 서명을 **같은 시크릿 키**로 검증하라고 지정합니다. 63강에서 본 것처럼, 시크릿 키를 모르는 사람이 내용을 고쳐 만든 토큰은 여기서 걸러집니다.
+  - **[72]** `build()`: 설정을 마친 파서 객체를 만듭니다.
+  - **[73]** `parseSignedClaims(jwt)`: 실제로 문자열을 해석합니다. 서명이 맞지 않거나, 형식이 깨졌거나, 만료 시간이 지났으면 예외가 발생하고, 통과하면 검증된 결과가 나옵니다.
+  - **[74]** `getPayload()`: 결과에서 내용 부분(`Claims`)을 꺼냅니다.
+- **[76]** `Claims`는 jjwt가 제공하는 타입이지만 `Map<String, Object>`처럼 쓸 수 있어서, `new LinkedHashMap<>(claims)`로 평범한 `Map`에 옮겨 담을 수 있습니다. `LinkedHashMap`은 넣은 순서를 유지하는 `Map`입니다.
+- **[78~79]** `containsAllEntriesOf(payload)`: "꺼낸 Map에 `payload`의 항목(`name=Paul`, `age=23`)이 **모두 들어 있는가**"를 봅니다. `isEqualTo`로 완전히 같은지 보지 않는 이유는, 꺼낸 Map에는 [62~63]에서 넣은 생성 시각(`iat`)과 만료 시각(`exp`)도 함께 들어 있기 때문입니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (29개)
