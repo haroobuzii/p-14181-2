@@ -93,6 +93,7 @@
 | `057` | Rq.deleteCookie가 setCookie를 재사용하도록 리팩토링 (59강) |
 | `058` | jjwt 의존성 추가, AuthTokenService와 테스트 뼈대 (64강) |
 | `059` | jjwt로 JWT를 생성하는 테스트 추가 (65강) |
+| `060` | Ut.jwt.toString 유틸로 JWT 생성 (66강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -4520,3 +4521,125 @@ jjwt는 한 덩어리가 아니라 **역할별로 세 모듈**로 나뉘어 있�
 - **[54]** 콘솔에 JWT를 출력합니다. 출력된 문자열은 점(`.`)으로 나뉜 세 부분, 즉 **헤더(서명 알고리즘 등).내용(클레임).서명** 으로 되어 있습니다. 앞의 두 부분은 Base64로 인코딩한 JSON일 뿐이라(65강 "JWT는 암호화가 아니다"), [jwt.is](https://jwt.is/) 같은 사이트에 넣으면 `name`, `age`, `iat`, `exp`가 그대로 보입니다. Secret 칸에 **[38]** 의 문자열을 넣으면 `Valid secret`이 표시되어 이 키로 서명되었음을 확인할 수 있습니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (27개)
+
+## 66강: `Ut.jwt.toString`으로 편하게 JWT 만들기
+
+65강의 테스트는 키 만들기, 날짜 계산, 빌더 호출을 매번 직접 해야 했습니다. 65강에서 정한 설계대로, jjwt를 직접 다루는 코드를 **유틸리티 클래스 `Ut`의 `Ut.jwt.toString(시크릿, 만료초, 내용)`** 한 곳으로 모읍니다. 이제 JWT가 필요한 곳은 이 함수만 부르면 됩니다. 테스트에는 이 함수를 쓰는 `t3`를 추가합니다.
+
+### 커밋 060: `Ut.jwt.toString` 유틸로 JWT 생성 (66강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/standard/util/Ut.java` | 새 파일. 새 패키지 `standard.util`에 유틸 클래스 `Ut`와, JWT를 만드는 `Ut.jwt.toString(secret, expireSeconds, body)` |
+| `src/test/java/com/back/domain/member/member/service/AuthTokenServiceTest.java` | 시크릿 키와 만료 시간을 필드(`secret`, `expireSeconds`)로 빼서 `t2`가 쓰게 하고, `Ut.jwt.toString`을 쓰는 테스트 `t3` 추가 |
+
+65강 `t2`의 JWT 생성 과정(키 만들기, 날짜 계산, 빌더 호출)을 **함수 하나로 감쌉니다.** 이제 jjwt를 직접 다루는 운영 코드는 `Ut` 한 곳뿐이고, 다른 코드(68강의 `AuthTokenService`)는 `Ut.jwt.toString`만 부르면 됩니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 060 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Ut.java`**
+
+먼저 이 클래스가 **어디에, 어떤 모양으로** 놓이는지 봅니다.
+
+- **위치**: `com.back` 아래 패키지는 지금까지 두 갈래였습니다. `domain`(회원, 글처럼 기능별 코드)과 `global`(`Rq`, `BaseEntity`, 예외 처리처럼 이 프로젝트 전체에서 쓰는 공통 코드)입니다. 이번에 세 번째로 **`standard`** 가 생깁니다. 여기에는 회원이나 글 같은 이 프로젝트의 개념을 전혀 모르는, **어느 프로젝트에 가져가도 쓸 수 있는 범용 도구**를 둡니다. `Ut.jwt.toString`도 "시크릿, 만료 시간, 내용을 받아 JWT 문자열을 만든다"는 일만 하고, 회원은 모릅니다.
+- **모양**: `Ut`(Utility의 줄임) 클래스 안에 **주제별로 `static` 중첩 클래스**를 두고, 그 안에 **`static` 메서드**를 둡니다. 지금은 `jwt` 하나뿐이지만, 이후 강의에서 같은 `Ut.jwt` 안에 `isValid`(70강), `payload`(71강) 같은 함수가 추가됩니다. 호출은 `Ut.jwt.toString(...)`처럼 **`Ut.주제.기능`** 형태로 읽힙니다.
+- **빈이 아님**: `@Component`나 `@Service`가 없습니다. 상태(필드)가 없고 입력만으로 결과가 정해지는 함수들이라 객체를 만들거나 주입받을 필요가 없습니다. 어디서든 `Ut.jwt.toString(...)`으로 바로 부릅니다.
+
+```java
+ 1  package com.back.standard.util;
+ 2
+ 3  import io.jsonwebtoken.Claims;
+ 4  import io.jsonwebtoken.ClaimsBuilder;
+ 5  import io.jsonwebtoken.Jwts;
+ 6  import io.jsonwebtoken.security.Keys;
+ 7
+ 8  import java.security.Key;
+ 9  import java.util.Date;
+10  import java.util.Map;
+11
+12  public class Ut {
+13      public static class jwt {
+14          public static String toString(String secret, int expireSeconds, Map<String, Object> body) {
+15              ClaimsBuilder claimsBuilder = Jwts.claims();
+16
+17              for (Map.Entry<String, Object> entry : body.entrySet()) {
+18                  claimsBuilder.add(entry.getKey(), entry.getValue());
+19              }
+20
+21              Claims claims = claimsBuilder.build();
+22
+23              Date issuedAt = new Date();
+24              Date expiration = new Date(issuedAt.getTime() + 1000L * expireSeconds);
+25
+26              Key secretKey = Keys.hmacShaKeyFor(secret.getBytes());
+27
+28              String jwt = Jwts.builder()
+29                      .claims(claims)
+30                      .issuedAt(issuedAt)
+31                      .expiration(expiration)
+32                      .signWith(secretKey)
+33                      .compact();
+34
+35              return jwt;
+36          }
+37      }
+38  }
+```
+
+- **[1]** 새 패키지 `com.back.standard.util`입니다. 위에서 말한 범용 도구 자리입니다.
+- **[12]** `Ut`: 유틸 함수를 모아 두는 바깥 클래스입니다.
+- **[13]** `public static class jwt`: JWT 관련 함수를 모으는 **정적 중첩 클래스**입니다. `static`이 붙은 중첩 클래스는 바깥 클래스 객체 없이 `Ut.jwt`로 바로 접근할 수 있습니다. 자바 관례상 클래스 이름은 대문자로 시작하지만, 여기서는 일부러 소문자 `jwt`로 지어 호출부가 `Ut.jwt.toString(...)`처럼 **"Ut의 jwt 기능"** 으로 읽히게 했습니다. 클래스라기보다 함수를 묶는 이름표로 쓰는 것입니다.
+- **[14]** `toString(String secret, int expireSeconds, Map<String, Object> body)`: "내용을 JWT **문자열로** 바꾼다"는 뜻의 이름입니다.
+  - `secret`: 서명에 쓸 시크릿 키 **문자열**. 키 객체 만들기는 함수 안에서 합니다.
+  - `expireSeconds`: 만료까지의 시간을 **초** 단위로 받습니다. 밀리초보다 읽기 쉽습니다.
+  - `body`: 토큰에 담을 내용. 값 타입이 `Object`라서 문자열, 숫자 등 무엇이든 담을 수 있습니다.
+  - 모든 객체가 가진 `Object.toString()`(매개변수 없음)과는 매개변수가 달라서 **별개의 메서드**입니다. 이름만 같을 뿐 충돌하지 않습니다.
+- **[15]** `Jwts.claims()`: 클레임을 하나씩 쌓아 가는 빌더(`ClaimsBuilder`)를 얻습니다.
+- **[17~19]** `body`의 키·값 쌍을 하나씩 꺼내(`Map.Entry`) 클레임 빌더에 추가합니다.
+- **[21]** `build()`로 완성된 클레임 객체(`Claims`)를 만듭니다.
+- **[23~24]** 생성 시간과 만료 시간입니다. 초를 밀리초로 바꾸려고 `1000L`을 곱합니다. `L`의 이유는 C059 **[36]** 과 같습니다(`int` 곱셈 넘침 방지).
+- **[26]** 시크릿 문자열을 바이트로 바꿔 서명 키를 만듭니다. C059의 `t2`와 달리 `getBytes()`에 문자셋을 지정하지 않았는데, 이 경우 JVM 기본 문자셋을 쓰며 Java 18부터 기본값이 UTF-8이므로(이 프로젝트는 Java 25) `t2`와 같은 바이트가 나옵니다. 변수 타입은 `SecretKey`의 상위 타입인 `java.security.Key`로 받았습니다.
+- **[28~33]** C059 `t2`의 빌더 호출과 같습니다. 차이는 `.claims(...)`에 Map 대신 **[21]** 에서 만든 `Claims` 객체를 넘긴다는 점뿐입니다.
+- **[35]** 완성된 JWT 문자열을 돌려줍니다.
+
+**② `AuthTokenServiceTest.java`**
+
+```java
+ 3  import com.back.standard.util.Ut;
+...
+24      @Autowired
+25      private AuthTokenService authTokenService;
+26      private final int expireSeconds = 60 * 60 * 24 * 365;
+27      private final String secret = "abcdefghijklmnopqrstuvwxyz1234567890abcdefghijklmnopqrstuvwxyz1234567890";
+...
+37      void t2() {
+38          // 토큰 만료기간: 1년
+39          long expireMillis = 1000L * expireSeconds;
+40
+41          byte[] keyBytes = secret.getBytes(StandardCharsets.UTF_8);
+...
+60      @Test
+61      @DisplayName("Ut.jwt.toString 를 통해서 JWT 생성, {name=\"Paul\", age=23}")
+62      void t3() {
+63          String jwt = Ut.jwt.toString(
+64                  secret,
+65                  expireSeconds,
+66                  Map.of("name", "Paul", "age", 23)
+67          );
+68
+69          assertThat(jwt).isNotBlank();
+70
+71          System.out.println("jwt = " + jwt);
+72      }
+```
+
+- **[26~27]** `t2`와 `t3`가 같은 값을 쓰도록 만료 시간(초, 1년)과 시크릿 키를 필드로 뺐습니다. 초 단위라 60 × 60 × 24 × 365 = 31,536,000으로 `int`에 충분히 들어갑니다.
+- **[39], [41]** `t2`도 이 필드를 쓰도록 바꿨습니다. 동작은 059와 같습니다.
+- **[63~67]** `t2`의 열 줄 남짓한 생성 과정이 `Ut.jwt.toString` 호출 하나로 줄었습니다. 같은 시크릿, 같은 만료 기간, 같은 내용이므로 `t2`와 같은 형태의 JWT가 만들어집니다(생성 시각이 다르면 `iat`·`exp`가 달라 문자열 자체는 다를 수 있습니다).
+- **[69~71]** `t2`와 같이 비어 있지 않은지 확인하고 출력합니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (28개)
