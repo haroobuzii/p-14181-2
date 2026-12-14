@@ -105,6 +105,7 @@
 | `069` | getActor가 엑세스 토큰을 우선 쓰고 apiKey로 대체 (75강) |
 | `070` | 틀린 apiKey + 유효한 엑세스 토큰 글 쓰기 테스트 추가 (81강) |
 | `071` | 엑세스 토큰 정보로 Member 직접 생성, findById 제거 (84강) |
+| `072` | BaseEntity.id를 private으로, Member는 setId 사용 (84강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -5704,5 +5705,51 @@ JWT를 "만들기만 하고 출력해 보던" 테스트를 "만들고, 검증하
 | apiKey만 | `Authorization: Bearer {apiKey}` | `findByApiKey` (DB 조회) |
 | apiKey + 유효한 엑세스 토큰 | `Authorization: Bearer {apiKey} {accessToken}` | `new Member(id, username)` (**DB 조회 없음**) |
 | apiKey + 만료·위조된 엑세스 토큰 | `Authorization: Bearer {apiKey} {잘못된 토큰}` | `findByApiKey` (DB 조회) |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (31개)
+
+### 커밋 072: `BaseEntity.id`를 다시 `private`으로, `Member`는 `setId` 사용 (84강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/jpa/entity/BaseEntity.java` | `id`를 다시 `private`으로 되돌리고, 대신 `@Setter(PROTECTED)`로 자식 클래스만 쓸 수 있는 `setId` 생성 |
+| `src/main/java/com/back/domain/member/member/entity/Member.java` | `this.id = id` 대신 `setId(id)` 호출 |
+
+동작은 071과 같습니다. 071에서 `id` 필드를 `protected`로 열었던 것을 되돌리고, 필드는 감춘 채 **값을 넣는 통로(세터)만** 자식 클래스에 열어 줍니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 072 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `BaseEntity.java`**
+
+```java
+ 8  import lombok.Setter;
+...
+17  import static lombok.AccessLevel.PROTECTED;
+...
+22  public abstract class BaseEntity {
+23      @Id
+24      @GeneratedValue(strategy = IDENTITY)
+25      @Setter(PROTECTED)
+26      private int id;
+```
+
+- **[26]** 필드는 다시 `private`입니다. 자식 클래스라도 필드에 직접 대입할 수는 없습니다.
+- **[25]** Lombok의 `@Setter`는 필드에 붙이면 그 필드의 세터 `setId(int id)`를 만들어 줍니다. 괄호 안의 `PROTECTED`는 **만들어지는 세터의 접근 제어자**입니다. 그래서 `protected void setId(int id)`가 생기고, `BaseEntity`를 상속한 클래스(그리고 같은 패키지)에서만 부를 수 있습니다. 컨트롤러나 서비스 같은 바깥 코드에서는 `member.setId(...)`를 부를 수 없으므로, 아무나 회원의 `id`를 바꾸지 못합니다.
+- **[8], [17]** `@Setter`와 `AccessLevel.PROTECTED`를 쓰기 위한 import입니다. `import static`으로 가져왔기 때문에 `AccessLevel.PROTECTED` 대신 `PROTECTED`라고만 적을 수 있습니다.
+
+**② `Member.java`**
+
+```java
+22      public Member(int id, String username) {
+23          setId(id);
+24          this.username = username;
+25      }
+```
+
+- **[23]** 부모의 필드에 직접 대입하던 `this.id = id`가 부모가 열어 준 `setId(id)` 호출로 바뀌었습니다. 강의 커밋 설명대로 "`Member` 클래스가 부모의 `id`를 직접 다루지 않고 `setId` 메서드를 사용"하도록 한 것입니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (31개)
