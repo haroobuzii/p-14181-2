@@ -137,6 +137,7 @@
 | `100` | com.back 패키지 로그 레벨을 DEBUG로 설정 (105강) |
 | `101` | 실험 1, 필터에서 /api/ 요청을 모두 404로 막기 (107강) |
 | `102` | 실험 2, 필터에서 filterChain.doFilter 호출 제거 (107강) |
+| `103` | 필터 실험을 되돌려 원래 상태로 복구 (107강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -7924,3 +7925,31 @@ console.log(`accessToken 교체 : ${accessToken}`);
 - 실패: `ApiV1AdmMemberControllerTest > 단건조회`
 - 실패: `ApiV1AdmMemberControllerTest > 다건조회, without permission`
 - 실패: `ApiV1AdmMemberControllerTest > 단건조회, without permission`
+
+### 커밋 103: 필터를 원래대로 되돌림 (107강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/security/CustomAuthenticationFilter.java` | `filterChain.doFilter(request, response)` 호출을 다시 넣어 105강 마지막 상태로 복구 |
+
+두 실험을 마치고 필터를 로그만 찍고 통과시키는 원래 모습으로 되돌립니다. 이 커밋의 필터 코드는 105강 마지막 커밋과 똑같습니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 103 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `CustomAuthenticationFilter.java`**
+
+```java
+17      protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain) throws ServletException, IOException {
+18          logger.debug("Processing request for " + request.getRequestURI());
+19
+20          filterChain.doFilter(request, response);
+21      }
+```
+
+- **[20]** 다음 필터로 요청을 넘깁니다. 이 줄이 있어야 요청이 시큐리티의 나머지 필터를 거쳐 컨트롤러까지 갑니다(102 참고).
+
+**테스트 결과**: `./gradlew test` 전체 통과 (37개)
