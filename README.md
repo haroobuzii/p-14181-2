@@ -122,6 +122,7 @@
 | `086` | 내 정보 API가 MemberWithUsernameDto를 그대로 반환 (91강) |
 | `087` | 관리자용 회원 단건조회 테스트 추가 (92강) |
 | `088` | 관리자용 회원 단건조회 GET /api/v1/adm/members/{id} 구현 (92강) |
+| `089` | 관리자 회원 조회 테스트에 권한 없음 케이스 추가 (93강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -6762,3 +6763,119 @@ console.log(`accessToken 교체 : ${accessToken}`);
 | 있는 회원 | `GET /api/v1/adm/members/1` | 200, `{"id":1,"createDate":"...","modifyDate":"...","username":"system","name":"시스템"}` |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (34개)
+
+## 93강: 관리자용 API는 관리자만 쓸 수 있게
+
+90·92강에서 만든 관리자용 회원 조회 API는 지금 누구나 호출할 수 있습니다. 이번 강에서 **관리자 역할을 가진 사용자만** 쓸 수 있도록 막습니다. 90강 노트에서 미리 본 모양 그대로, 각 엔드포인트 맨 앞에서 `rq.getActor()`로 인증하고 `actor.isAdmin()`이 아니면 `403-1 권한이 없습니다.`를 던집니다.
+
+"관리자"를 판단하는 기준은 아직 별도의 역할(role) 정보 없이 `Member.isAdmin()`이 username으로 정합니다. `BaseInitData`가 만드는 샘플 회원 중 `system`과 `admin`이 관리자이고, `user1`~`user3`은 일반 회원입니다.
+
+| 경우 | 결과 |
+|---|---|
+| 인증정보 없음·틀림 | `rq.getActor()`에서 `401-1`·`401-2`·`401-3` (인증 실패) |
+| 일반 회원(`user1` 등) | `403-1 권한이 없습니다.` (인가 실패) |
+| 관리자(`system`, `admin`) | 200, 조회 결과 |
+
+이 체크 코드가 `getItems`와 `getItem`에 똑같이 들어갑니다. 90강에서 말한 "엔드포인트마다 인증·인가 코드를 반복해야 한다"는 문제가 실제 코드로 드러나는 지점입니다. 테스트를 먼저 바꾸고(089), 구현합니다(090).
+
+### 커밋 089: 관리자 회원 조회 테스트에 관리자 인증과 권한 없음 케이스 추가 (93강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/member/member/controller/ApiV1AdmMemberControllerTest.java` | 다건조회 `t1`·단건조회 `t2`에 `admin`의 apiKey 헤더 추가, 일반 회원(`user1`)으로 요청하면 403인지 보는 `t3`(다건)·`t4`(단건) 추가 |
+
+**이 커밋에서 `t3`, `t4`는 실패하는 것이 정상입니다.** 컨트롤러에 아직 관리자 체크가 없어서 `user1`이 요청해도 200이 나오기 때문입니다. `t1`, `t2`는 지금도 통과합니다(헤더를 보내도 아직 읽지 않을 뿐입니다). 다음 커밋(090)에서 관리자 체크를 넣습니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 089 커밋(원본 태그 093) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1AdmMemberControllerTest.java`**
+
+```java
+32      @Test
+33      @DisplayName("다건조회")
+34      void t1() throws Exception {
+35          Member actor = memberService.findByUsername("admin").get();
+36          String actorApiKey = actor.getApiKey();
+37
+38          ResultActions resultActions = mvc
+39                  .perform(
+40                          get("/api/v1/adm/members")
+41                                  .header("Authorization", "Bearer " + actorApiKey)
+42                  )
+43                  .andDo(print());
+...
+64      @Test
+65      @DisplayName("다건조회, without permission")
+66      void t3() throws Exception {
+67          Member actor = memberService.findByUsername("user1").get();
+68          String actorApiKey = actor.getApiKey();
+69
+70          ResultActions resultActions = mvc
+71                  .perform(
+72                          get("/api/v1/adm/members")
+73                                  .header("Authorization", "Bearer " + actorApiKey)
+74                  )
+75                  .andDo(print());
+76
+77          resultActions
+78                  .andExpect(handler().handlerType(ApiV1AdmMemberController.class))
+79                  .andExpect(handler().methodName("getItems"))
+80                  .andExpect(status().isForbidden())
+81                  .andExpect(jsonPath("$.resultCode").value("403-1"))
+82                  .andExpect(jsonPath("$.msg").value("권한이 없습니다."));
+83      }
+...
+86      @Test
+87      @DisplayName("단건조회")
+88      void t2() throws Exception {
+89          Member actor = memberService.findByUsername("admin").get();
+90          String actorApiKey = actor.getApiKey();
+91
+92          int id = 1;
+93
+94          ResultActions resultActions = mvc
+95                  .perform(
+96                          get("/api/v1/adm/members/" + id)
+97                                  .header("Authorization", "Bearer " + actorApiKey)
+98                  )
+99                  .andDo(print());
+...
+114     @Test
+115     @DisplayName("단건조회, without permission")
+116     void t4() throws Exception {
+117         Member actor = memberService.findByUsername("user1").get();
+118         String actorApiKey = actor.getApiKey();
+...
+122         ResultActions resultActions = mvc
+123                 .perform(
+124                         get("/api/v1/adm/members/" + id)
+125                                 .header("Authorization", "Bearer " + actorApiKey)
+126                 )
+127                 .andDo(print());
+128
+129         resultActions
+130                 .andExpect(handler().handlerType(ApiV1AdmMemberController.class))
+131                 .andExpect(handler().methodName("getItem"))
+132                 .andExpect(status().isForbidden())
+133                 .andExpect(jsonPath("$.resultCode").value("403-1"))
+134                 .andExpect(jsonPath("$.msg").value("권한이 없습니다."));
+135     }
+```
+
+- **[35~36]**, **[89~90]** 관리자 계정 `admin`을 찾아 그 apiKey를 꺼냅니다. 내 정보 테스트에서 `user1`의 apiKey를 쓰던 것과 같은 방식입니다.
+- **[41]**, **[97]** `Authorization: Bearer {apiKey}` 헤더를 붙입니다. 엑세스 토큰 없이 apiKey만 보내도 75강의 `getActor`는 apiKey로 회원을 찾습니다. 나머지 검사(응답 내용)는 바뀌지 않았습니다.
+- **[64~83]** **권한 없음 케이스(다건).** 일반 회원 `user1`의 apiKey로 같은 주소를 요청합니다.
+  - **[78~79]** 요청은 `getItems`까지 도착해야 합니다. 거절은 컨트롤러 메서드 안에서 일어나기 때문입니다.
+  - **[80]** `isForbidden()`은 HTTP **403 Forbidden**을 기대합니다. 누구인지는 알지만(인증 성공) 권한이 없을 때 쓰는 상태 코드입니다. 인증 자체가 안 됐을 때의 401과 구분됩니다(27강).
+  - **[81~82]** 응답 본문은 `RsData` 양식의 `403-1`, `권한이 없습니다.`입니다. 성공 응답은 DTO만 돌려주지만, 예외 응답은 `GlobalExceptionHandler`가 `RsData`로 만들기 때문에 `$.resultCode`로 검사할 수 있습니다.
+- **[114~135]** **권한 없음 케이스(단건).** `t3`와 같은 내용을 단건조회(`getItem`)에 대해 확인합니다.
+- 메서드 이름 `t3`이 `t2`보다 위에 있는 것은 강의 원본 그대로입니다. JUnit은 메서드 이름 순서와 상관없이 각 테스트를 독립적으로 실행합니다.
+
+**테스트 결과**: `./gradlew test` 36개 중 2개 실패
+
+- 실패: `ApiV1AdmMemberControllerTest > 다건조회, without permission`
+- 실패: `ApiV1AdmMemberControllerTest > 단건조회, without permission`
