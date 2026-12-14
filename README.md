@@ -121,6 +121,7 @@
 | `085` | 내 정보 테스트를 간소화된 응답 양식으로 변경 (91강) |
 | `086` | 내 정보 API가 MemberWithUsernameDto를 그대로 반환 (91강) |
 | `087` | 관리자용 회원 단건조회 테스트 추가 (92강) |
+| `088` | 관리자용 회원 단건조회 GET /api/v1/adm/members/{id} 구현 (92강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -6720,3 +6721,44 @@ console.log(`accessToken 교체 : ${accessToken}`);
 **테스트 결과**: `./gradlew test` 34개 중 1개 실패
 
 - 실패: `ApiV1AdmMemberControllerTest > 단건조회`
+
+### 커밋 088: 관리자용 회원 단건조회 `GET /api/v1/adm/members/{id}` 구현 (92강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/controller/ApiV1AdmMemberController.java` | 단건조회 메서드 `getItem` 추가, `PathVariable` import |
+
+087에서 추가한 단건조회 테스트를 통과시키는 구현입니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 088 커밋(원본 태그 092-2) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1AdmMemberController.java`**
+
+```java
+12  import org.springframework.web.bind.annotation.PathVariable;
+...
+36      @GetMapping("/{id}")
+37      @Transactional(readOnly = true)
+38      public MemberWithUsernameDto getItem(
+39              @PathVariable int id
+40      ) {
+41          Member member = memberService.findById(id).get();
+42
+43          return new MemberWithUsernameDto(member);
+44      }
+```
+
+- **[36]** 클래스 주소와 합쳐 `GET /api/v1/adm/members/{id}`입니다. `{id}`는 주소의 그 자리에 오는 값을 받는 자리표시자입니다.
+- **[39]** `@PathVariable`이 주소의 `{id}` 부분을 꺼내 `int`로 바꿔 넣어 줍니다. 매개변수 이름이 `id`라서 `{id}`와 짝지어집니다.
+- **[41]** `findById`는 `Optional<Member>`를 돌려주고, `.get()`으로 회원을 꺼냅니다. 없는 `id`를 요청하면 `.get()`이 `NoSuchElementException`을 던집니다. 이 커밋에서는 없는 회원에 대한 별도 처리를 하지 않습니다(강의 원본 그대로).
+- **[43]** 91강의 내 정보처럼 `MemberWithUsernameDto`를 그대로 돌려주므로, 응답 본문은 회원 정보 객체 하나이고 상태 코드는 200입니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 있는 회원 | `GET /api/v1/adm/members/1` | 200, `{"id":1,"createDate":"...","modifyDate":"...","username":"system","name":"시스템"}` |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (34개)
