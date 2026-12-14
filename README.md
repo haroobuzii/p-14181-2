@@ -113,6 +113,7 @@
 | `077` | 내 정보 API는 findById로 최신 회원 정보 조회 (87강) |
 | `078` | 유효하지 않은 엑세스 토큰 재발급 테스트 추가 (88강) |
 | `079` | 유효하지 않은 엑세스 토큰을 apiKey로 재발급 (88강) |
+| `080` | 확인용으로 엑세스 토큰 만료 시간을 10초로 줄임 (89강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -6258,5 +6259,46 @@ console.log(`accessToken 교체 : ${accessToken}`);
 | apiKey + 유효한 엑세스 토큰 | `Authorization: Bearer {apiKey} {accessToken}` | 토큰으로 인증, 재발급 없음 |
 | apiKey + 만료·위조된 엑세스 토큰 | `Authorization: Bearer {apiKey} {잘못된 토큰}` | apiKey로 인증, 응답 헤더 `Authorization: {새 토큰}`, `Set-Cookie: accessToken={새 토큰}; Path=/; HttpOnly` |
 | 틀린 apiKey + 만료·위조된 엑세스 토큰 | `Authorization: Bearer {틀린 apiKey} {잘못된 토큰}` | `401-3` API 키가 유효하지 않습니다. (재발급 없음) |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (32개)
+
+## 89강: 엑세스 토큰이 정말 만료되면 재발급되는지 확인
+
+88강의 `t7`은 "위조된" 엑세스 토큰으로 재발급을 확인했습니다. 이 강에서는 **실제로 만료된** 토큰에서도 재발급이 되는지 눈으로 확인합니다. 만료 시간이 20분이면 기다리기 어려우므로, 엑세스 토큰의 만료 시간을 잠깐 **10초**로 줄였다가 확인이 끝나면 다시 20분으로 되돌립니다.
+
+확인 흐름은 이렇습니다(88강의 Postman 설정 기준).
+
+1. 로그인해서 apiKey와 엑세스 토큰을 받습니다. Postman 컬렉션 변수에 둘 다 저장됩니다(75강).
+2. 10초 안에 인증이 필요한 요청을 보냅니다. 엑세스 토큰이 유효하므로 응답 헤더에 `Authorization`이 없습니다.
+3. 10초가 지난 뒤 다시 요청합니다. 엑세스 토큰이 만료되어 `payload`가 `null`이 되고, apiKey로 인증된 뒤 응답 헤더 `Authorization`에 새 토큰이 실려 옵니다. Post Response Script가 컬렉션 변수 `accessToken`을 교체합니다.
+4. 바로 다시 요청하면 새 토큰으로 인증되므로 응답 헤더 `Authorization`이 다시 없습니다.
+
+커밋은 두 개입니다. 080에서 만료 시간을 10초로 줄이고, 081에서 20분으로 되돌립니다. 결과적으로 코드는 88강과 같아집니다.
+
+### 커밋 080: 확인용으로 엑세스 토큰 만료 시간을 10초로 줄임 (89강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/resources/application.yaml` | `custom.accessToken.expirationSeconds`를 `#{60*20}`(20분)에서 `#{10}`(10초)으로 변경 |
+
+엑세스 토큰이 발급 10초 뒤에 만료됩니다. 88강의 재발급이 실제 만료에서도 동작하는지 빨리 확인하기 위한 임시 설정입니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 080 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `application.yaml`**
+
+```yaml
+28  custom:
+29    jwt:
+30      secretKey: abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz0123456789
+31    accessToken:
+32      expirationSeconds: "#{10}"
+```
+
+- **[32]** 73강에서 만든 설정입니다. 값은 여전히 SpEL 식이고 `#{10}`은 그냥 `10`(초)입니다. `AuthTokenService`가 `@Value("${custom.accessToken.expirationSeconds}")`로 이 값을 받아 `genAccessToken`에서 쓰므로, 코드 변경 없이 설정 한 줄로 만료 시간이 바뀝니다. 73강에서 이 값을 설정 파일로 뺀 덕분입니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (32개)
