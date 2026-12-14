@@ -115,6 +115,7 @@
 | `079` | 유효하지 않은 엑세스 토큰을 apiKey로 재발급 (88강) |
 | `080` | 확인용으로 엑세스 토큰 만료 시간을 10초로 줄임 (89강) |
 | `081` | 엑세스 토큰 만료 시간을 다시 20분으로 (89강) |
+| `082` | 관리자용 회원 다건조회 GET /api/v1/adm/members 구현 (90강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -4300,7 +4301,7 @@ OpenAPI 문서에 "이 API 서버는 `Authorization: Bearer ...` 방식으로 �
 
 **테스트 결과**: `./gradlew test` 전체 통과 (25개)
 
-# 3부: Access Token(JWT) (60강~)
+# 3부: Access Token(JWT) (60강~89강)
 
 ## 60강: apiKey는 리프레시 토큰으로, 엑세스 토큰(JWT)을 새로 도입 (커밋 없음)
 
@@ -6326,5 +6327,90 @@ console.log(`accessToken 교체 : ${accessToken}`);
 ```
 
 - **[32]** 73강의 값 그대로입니다. `60*20` = 1200초, 즉 20분입니다. 77강에서 본 것처럼 엑세스 토큰은 폐기할 수 없으므로 수명을 짧게 두되, 너무 짧으면 88강의 재발급이 자주 일어나 apiKey 경로(DB 조회)를 그만큼 자주 타게 됩니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (32개)
+
+# 4부: 스프링 시큐리티 (90강~)
+
+## 90강: 관리자용 회원 다건조회 API
+
+스프링 시큐리티를 붙이기 전에, 지금 방식으로 인증·인가를 직접 짜면 얼마나 번거로운지 먼저 겪어 봅니다. 그 재료로 **관리자만 써야 하는 API**를 만듭니다. 첫 번째가 회원 목록을 내려 주는 `GET /api/v1/adm/members`입니다. 주소에 `adm`을 넣어 관리자용 API를 일반 API(`/api/v1/members`)와 구분하고, 컨트롤러도 `ApiV1AdmMemberController`로 따로 둡니다.
+
+이번 강에서는 목록 조회 자체만 만들고, "관리자만"이라는 제한은 아직 넣지 않습니다(93강에서 넣습니다). 강의 노트는 그 제한을 넣고 나면 컨트롤러가 어떤 모양이 되는지 미리 보여 줍니다. 엔드포인트마다 맨 앞에 `rq.getActor()`로 **인증**하고, `actor.isAdmin()`이 아니면 `403-1`을 던지는 **인가** 코드가 똑같이 반복됩니다. 스프링 시큐리티가 없으면 관리자용 컨트롤러의 모든 엔드포인트마다 이 체크를 직접 넣어야 한다는 것이 이 강의 문제 제기입니다. (노트의 코드는 설명용 예시입니다. 실제 커밋에서는 메시지가 `권한이 없습니다.`이고, 노트에 나오는 `/secureTip` 엔드포인트는 만들지 않습니다.)
+
+**스프링 시큐리티에서 말하는 인증·인가·로그인.** 27강에서 인증과 인가를 구분했는데, 스프링 시큐리티는 이 말을 조금 더 좁게 씁니다.
+
+| 용어 | 스프링 시큐리티의 정의 | 한 줄로 |
+|---|---|---|
+| 인증 | 매 요청마다 요청에 담긴 인증정보가 유효한지 확인하고, 그 인증정보로 요청을 보낸 사람이 누구인지 알아내는 것 | "이 요청을 보낸 너는 누구니?" |
+| 인가 | 매 요청마다 인증이 끝난 뒤, 그 사용자가 지금 URL(API 엔드포인트)에 접근할 권한이 있는지 확인하는 것 | "네가 누구인지는 알겠는데, 네 권한으로 원하는 목적지(액션 메서드)에 갈 수 있는지 볼게" |
+| 로그인 | 클라이언트가 자기 username·password를 서버에 보내고 인증정보를 응답으로 받는 것 | 인증과는 아예 다른 일 |
+
+- 글 수정 때 요청한 사람이 작성자인지 확인하는 것(27강)도 넓게 보면 인가입니다. 하지만 **스프링 시큐리티의 인가는 오직 페이지(API 엔드포인트) 접근 권한 체크만** 뜻합니다. 그래서 스프링 시큐리티의 인가만으로 모든 인가를 처리할 수는 없습니다.
+- 로그인은 인증정보를 **받는** 한 번의 행위이고, 인증은 그 인증정보를 들고 온 **매 요청**마다 하는 확인입니다.
+
+90강은 커밋 세 개입니다. 다건조회를 `MemberDto`로 먼저 구현하고(082), 응답에 `username`을 더한 `MemberWithUsernameDto`로 바꾼 뒤(083), 뒤늦게 테스트를 추가합니다(084).
+
+### 커밋 082: 관리자용 회원 다건조회 `GET /api/v1/adm/members` 구현 (90강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/controller/ApiV1AdmMemberController.java` | 새 파일. 관리자용 회원 컨트롤러와 다건조회 메서드 `getItems` |
+| `src/main/java/com/back/domain/member/member/service/MemberService.java` | 회원 전체를 가져오는 `findAll` 추가 |
+
+`GET /api/v1/adm/members`로 모든 회원을 `MemberDto` 배열로 받을 수 있습니다. 아직 인증·인가 체크가 없어서, 지금은 로그인하지 않은 사람도 이 목록을 볼 수 있습니다. 테스트 없이 구현부터 한 커밋이고, 테스트는 084에서 추가합니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 082 커밋(원본 태그 090) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1AdmMemberController.java`**
+
+```java
+17  @RestController
+18  @RequestMapping("/api/v1/adm/members")
+19  @RequiredArgsConstructor
+20  @Tag(name = "ApiV1AdmMemberController", description = "관리자용 API 회원 컨트롤러")
+21  @SecurityRequirement(name = "bearerAuth")
+22  public class ApiV1AdmMemberController {
+23      private final MemberService memberService;
+24
+25      @GetMapping
+26      @Transactional(readOnly = true)
+27      public List<MemberDto> getItems() {
+28          List<Member> members = memberService.findAll();
+29
+30          return members.stream()
+31                  .map(MemberDto::new)
+32                  .toList();
+33      }
+34  }
+```
+
+- **[18]** 관리자용 API는 주소 가운데에 `adm`을 넣습니다. 일반 회원 API(`/api/v1/members`)와 주소만 봐도 구분되고, 컨트롤러도 따로 둡니다.
+- **[20]** OpenAPI 문서(Swagger UI)에서 이 컨트롤러의 API를 묶어 보여 줄 이름과 설명입니다.
+- **[21]** 57강에서 각 컨트롤러에 붙인 것과 같습니다. 문서 화면에서 이 API를 호출할 때 `bearerAuth`로 넣은 인증정보가 함께 실립니다.
+- **[25]** 주소를 적지 않았으므로 클래스 주소 그대로 `GET /api/v1/adm/members`입니다.
+- **[26]** 조회만 하므로 `readOnly = true` 트랜잭션입니다.
+- **[27]** 반환 타입이 `RsData`가 아니라 **`List<MemberDto>`** 입니다. 글 다건조회(`List<PostDto> getItems()`)와 같은 방식으로, 응답 본문은 `resultCode`·`msg` 없이 JSON 배열 그대로입니다. `ResponseAspect`는 `RsData`를 돌려주는 메서드에만 걸리므로 여기서는 동작하지 않고, 예외가 없으면 기본값인 200이 나갑니다.
+- **[30~32]** 회원 엔티티 목록을 스트림으로 바꿔 하나씩 `MemberDto`로 변환하고(`map`), 다시 리스트로 모읍니다(`toList`). `MemberDto::new`는 `member -> new MemberDto(member)`를 줄여 쓴 **생성자 참조**입니다. 엔티티를 그대로 내보내지 않으므로 비밀번호·`apiKey`는 응답에 실리지 않습니다(18강).
+
+**② `MemberService.java`**
+
+```java
+ 9  import java.util.List;
+...
+54      public List<Member> findAll() {
+55          return memberRepository.findAll();
+56      }
+```
+
+- **[54~56]** `findAll`은 `MemberRepository`에 따로 선언하지 않아도 `JpaRepository`가 기본으로 제공하는 메서드입니다. 컨트롤러가 리포지터리를 직접 부르지 않고 서비스를 거치도록 같은 이름의 메서드를 하나 둡니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 누구나 | `GET /api/v1/adm/members` (인증정보 없어도 됨) | 200, `[{"id":1,"createDate":"...","modifyDate":"...","name":"시스템"}, ...]` |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (32개)
