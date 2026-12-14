@@ -107,6 +107,7 @@
 | `071` | 엑세스 토큰 정보로 Member 직접 생성, findById 제거 (84강) |
 | `072` | BaseEntity.id를 private으로, Member는 setId 사용 (84강) |
 | `073` | 글 작성 시 작성자를 findById로 다시 조회 (85강) |
+| `074` | 엑세스 토큰 payload의 name 검사 테스트 추가 (86강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -5820,3 +5821,63 @@ JWT를 "만들기만 하고 출력해 보던" 테스트를 "만들고, 검증하
 - apiKey로 인증한 경우에는 `getActor`가 이미 DB에서 읽은 엔티티를 주는데도 한 번 더 조회하게 됩니다. 85강 제목대로 "작성자 이름을 구하기 위해서" 감수한 조회이며, 86강에서 다시 정리합니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (31개)
+
+## 86강: JWT에 `name`까지는 넣는 것이 가성비가 좋다
+
+85강에서 claims를 늘리면 토큰이 커진다고 했습니다. 그래도 강의 제목대로 **`name`까지는 넣는 것이 가성비가 좋습니다.** 작성자 이름은 글·댓글 응답처럼 자주 쓰이는 정보이고, 문자열 하나 정도 늘어나는 대신 85강의 `findById` 같은 조회를 없앨 수 있기 때문입니다.
+
+이 강에서는 엑세스 토큰의 payload에 `name`을 추가하고, `Rq.getActor`가 토큰으로 `Member`를 만들 때 이름까지 채웁니다. 그러면 글 작성 API는 85강 이전처럼 `rq.getActor()`만 써도 응답에 작성자 이름이 나옵니다.
+
+커밋은 세 개입니다. 074에서 payload에 `name`이 들어 있는지 검사하는 테스트를 먼저 추가하고, 075에서 `AuthTokenService`를 고쳐 통과시킵니다. 076에서 `Rq.getActor`가 `name`을 쓰도록 하고 글 작성 API를 다시 `rq.getActor()`만 쓰도록 되돌립니다.
+
+**`정보 표현`과 `쿼리 횟수 줄이기`가 부딪히면?**
+
+이번에는 쿼리를 줄이려고 클레임을 늘렸지만, 쿼리를 최대한 줄여야 한다는 강박이 생기지 않도록 주의합니다. 둘이 충돌하면 **무조건 정보 표현을 따릅니다.**
+
+- 클라이언트가 정보를 많이 요구하는데 쿼리가 많아진다는 이유로 거절하는 것은 좋지 않습니다.
+- 정보 표현은 클라이언트(프론트엔드 개발자 등)와의 약속입니다.
+- 사실 쿼리가 여러 번 실행되는 것은 문제가 되지 않습니다. 각각의 쿼리를 최적화하면 부담이 되지 않습니다.
+
+### 커밋 074: 엑세스 토큰 payload에 `name`이 있는지 검사하는 테스트 추가 (86강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/member/member/service/AuthTokenServiceTest.java` | `t4`가 기대하는 payload에 `"name", memberUser1.getName()` 추가 |
+
+구현보다 테스트를 먼저 고칩니다. 이 시점의 `AuthTokenService.payload`는 `id`와 `username`만 담은 `Map`을 돌려주므로 `name`을 요구하는 `t4`는 실패합니다. 075에서 구현을 고쳐 통과시킵니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 074 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `AuthTokenServiceTest.java`**
+
+```java
+109      @Test
+110      @DisplayName("authTokenService.genAccessToken(member); authTokenService.payload(accessToken);")
+111      void t4() {
+112          Member memberUser1 = memberService.findByUsername("user1").get();
+113
+114          String accessToken = authTokenService.genAccessToken(memberUser1);
+...
+120          Map<String, Object> parsedPayload = authTokenService.payload(accessToken);
+121
+122          assertThat(parsedPayload)
+123                  .containsAllEntriesOf(
+124                          Map.of(
+125                                  "id", memberUser1.getId(),
+126                                  "username", memberUser1.getUsername(),
+127                                  "name", memberUser1.getName()
+128                          )
+129                  );
+130      }
+```
+
+- **[111~120]** 68강에서 만들고 72강에서 `payload` 검사를 더한 테스트입니다. user1로 엑세스 토큰을 만들고(`genAccessToken`), 그 토큰을 다시 풀어(`payload`) 내용을 확인합니다.
+- **[122~129]** `containsAllEntriesOf(...)`는 AssertJ의 `Map` 검사로, `parsedPayload`가 괄호 안 `Map`의 **모든 키-값 쌍을 포함하는지** 봅니다. 여기에 **[127]** `"name"` 항목이 추가되었습니다. 즉 "토큰을 풀었을 때 회원의 이름(닉네임)도 나와야 한다"는 요구입니다.
+
+**테스트 결과**: `./gradlew test` 31개 중 1개 실패
+
+- 실패: `AuthTokenServiceTest > authTokenService.genAccessToken(member); authTokenService.payload(accessToken);`
