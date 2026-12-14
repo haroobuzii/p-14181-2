@@ -126,6 +126,7 @@
 | `090` | Member.isAdmin 추가, 관리자용 회원 조회에 권한 체크 (93강) |
 | `091` | 관리자용 글 컨트롤러 뼈대와 글 수 조회 테스트 추가 (94강) |
 | `092` | 관리자용 글 수 조회 GET /api/v1/adm/posts/count 구현 (94강) |
+| `093` | 관리자용 글 수 조회에 관리자 권한 체크 추가 (94강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -7089,5 +7090,80 @@ console.log(`accessToken 교체 : ${accessToken}`);
 | 경우 | 요청 | 응답 |
 |---|---|---|
 | 누구나 | `GET /api/v1/adm/posts/count` | 200, `{"all": <전체 글 수>}` |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (37개)
+
+### 커밋 093: 관리자용 글 수 조회에 관리자 권한 체크 추가 (94강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/post/post/controller/ApiV1AdmPostController.java` | `Rq` 주입. `count` 맨 앞에서 `rq.getActor()`로 인증하고, 관리자가 아니면 `403-1` |
+| `src/test/java/com/back/domain/post/post/controller/ApiV1AdmPostControllerTest.java` | `MemberService` 주입, `t1`이 `admin`의 apiKey를 헤더로 보내도록 변경 |
+
+93강의 관리자용 회원 조회와 똑같은 인증·인가 체크를 글 수 조회에도 넣습니다. 이번에는 구현과 테스트 수정을 한 커밋에 담았고, 관리자로 요청하는 성공 케이스만 고쳤습니다. 회원 쪽의 `t3`·`t4` 같은 권한 없음 테스트는 이 커밋에 없습니다(강의 원본 그대로).
+
+#### 코드 상세 설명
+
+> 줄 번호는 093 커밋(원본 태그 094-3) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1AdmPostController.java`**
+
+```java
+ 3  import com.back.domain.member.member.entity.Member;
+ 4  import com.back.domain.post.post.service.PostService;
+ 5  import com.back.global.exception.ServiceException;
+ 6  import com.back.global.rq.Rq;
+...
+21      private final PostService postService;
+22      private final Rq rq;
+...
+30      @GetMapping("/count")
+31      @Transactional(readOnly = true)
+32      public AdmPostCountResBody count() {
+33          Member actor = rq.getActor();
+34
+35          if (!actor.isAdmin())
+36              throw new ServiceException("403-1", "권한이 없습니다.");
+37
+38          return new AdmPostCountResBody(
+39                  postService.count()
+40          );
+41      }
+```
+
+- **[22]** `Rq`를 주입받습니다.
+- **[33]** **인증.** 인증정보가 없거나 틀리면 여기서 `401-*` 예외가 납니다.
+- **[35~36]** **인가.** 93강에서 만든 `Member.isAdmin()`으로 관리자인지 보고, 아니면 `403-1 권한이 없습니다.`입니다. `ApiV1AdmMemberController`의 두 메서드와 글자 하나 다르지 않은 코드가 세 번째로 들어갔습니다.
+
+**② `ApiV1AdmPostControllerTest.java`**
+
+```java
+31      @Autowired
+32      private MemberService memberService;
+33
+34      @Test
+35      @DisplayName("count")
+36      void t1() throws Exception {
+37          Member actor = memberService.findByUsername("admin").get();
+38          String actorApiKey = actor.getApiKey();
+39
+40          ResultActions resultActions = mvc
+41                  .perform(
+42                          get("/api/v1/adm/posts/count")
+43                                  .header("Authorization", "Bearer " + actorApiKey)
+44                  )
+45                  .andDo(print());
+```
+
+- **[31~32]** 관리자 회원을 찾으려고 `MemberService`를 주입받습니다.
+- **[37~38]**, **[43]** 93강의 회원 테스트와 같은 방식으로 `admin`의 apiKey를 `Authorization: Bearer {apiKey}` 헤더에 넣습니다. 이 헤더가 없으면 이제 `401-1`이 나서 테스트가 실패합니다. 응답 검사(`$.all`)는 그대로입니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 관리자 | `GET /api/v1/adm/posts/count`, `Authorization: Bearer <admin의 apiKey>` | 200, `{"all": <전체 글 수>}` |
+| 일반 회원 | `GET /api/v1/adm/posts/count`, `Authorization: Bearer <user1의 apiKey>` | 403, `{"resultCode":"403-1","msg":"권한이 없습니다."}` |
+| 로그인 안 함 | `GET /api/v1/adm/posts/count`, 헤더·쿠키 없음 | 401, `{"resultCode":"401-1","msg":"로그인 후 이용해주세요."}` |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (37개)
