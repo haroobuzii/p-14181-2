@@ -134,6 +134,7 @@
 | `097` | 요청 URI를 출력하는 CustomAuthenticationFilter 추가 (105강) |
 | `098` | 커스텀 필터를 UsernamePasswordAuthenticationFilter 앞에 배치 (105강) |
 | `099` | 필터의 System.out.println을 logger.debug로 교체 (105강) |
+| `100` | com.back 패키지 로그 레벨을 DEBUG로 설정 (105강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -7717,5 +7718,36 @@ console.log(`accessToken 교체 : ${accessToken}`);
   - `debug`는 로그 레벨 중 **DEBUG** 레벨로 남긴다는 뜻입니다. 로그는 레벨(TRACE < DEBUG < INFO < WARN < ERROR)마다 출력할지 말지를 설정으로 정할 수 있어서, `System.out.println`과 달리 코드를 지우지 않고도 켜고 끌 수 있습니다.
   - 따로 설정하지 않은 패키지는 INFO 이상만 출력하므로 DEBUG 로그인 이 줄은 보이지 않습니다.
   - 로거가 클래스 이름을 알고 있으므로, 메시지 앞의 `"CustomAuthenticationFilter: "`는 지웠습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (37개)
+
+### 커밋 100: `com.back` 패키지의 로그 레벨을 `DEBUG`로 (105강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/resources/application.yaml` | `logging.level`에 `com.back: DEBUG` 추가 |
+
+`com.back` 패키지 아래 모든 클래스의 DEBUG 로그가 출력됩니다. 이제 요청마다 099에서 바꾼 `"Processing request for ..."` 로그가 보여서, 우리 필터가 실제로 실행되는 것을 확인할 수 있습니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 100 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `application.yaml`**
+
+```yaml
+23  logging:
+24    level:
+25      com.back: DEBUG
+26      org.hibernate.orm.jdbc.bind: TRACE
+27      org.hibernate.orm.jdbc.extract: TRACE
+28      org.springframework.transaction.interceptor: TRACE
+```
+
+- **[24~25]** `logging.level.<패키지 또는 클래스 이름>: <레벨>` 형식으로, 그 패키지(와 하위 패키지)의 로그를 어느 레벨부터 출력할지 정합니다. `com.back: DEBUG`이므로 우리 코드 전체(`com.back...`)는 DEBUG 이상이 출력됩니다. `CustomAuthenticationFilter`는 `com.back.global.security` 패키지에 있으므로 여기에 포함됩니다.
+- **[26~28]** 원래 있던 설정입니다. SQL 바인딩 값, 트랜잭션 동작을 보려고 특정 패키지를 TRACE로 둔 것과 같은 방식입니다.
+- `application.yaml`에 두었으므로 개발(`dev`)·테스트(`test`) 프로필 모두에 적용됩니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (37개)
