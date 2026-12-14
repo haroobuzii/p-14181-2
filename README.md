@@ -104,6 +104,7 @@
 | `068` | 로그인 시 엑세스 토큰 발급, 쿠키 생성, 로그아웃 시 삭제 (74강) |
 | `069` | getActor가 엑세스 토큰을 우선 쓰고 apiKey로 대체 (75강) |
 | `070` | 틀린 apiKey + 유효한 엑세스 토큰 글 쓰기 테스트 추가 (81강) |
+| `071` | 엑세스 토큰 정보로 Member 직접 생성, findById 제거 (84강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -5600,5 +5601,108 @@ JWT를 "만들기만 하고 출력해 보던" 테스트를 "만들고, 검증하
 |---|---|---|
 | 틀린 apiKey + 유효한 엑세스 토큰 (헤더) | `Authorization: Bearer wrong-api-key {accessToken}` | 201, 글 작성 |
 | 틀린 apiKey + 유효한 엑세스 토큰 (쿠키) | `Cookie: apiKey=wrong-api-key; accessToken={accessToken}` | 201, 글 작성 |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (31개)
+
+## 82강: 엑세스 토큰 인증에서도 아직 `findById`가 쓰인다 (커밋 없음)
+
+75강의 `getActor`는 엑세스 토큰이 유효하면 토큰 안의 `id`를 꺼낸 다음, 그 `id`로 다시 `memberService.findById(id)`를 부릅니다. 코드에도 "임시코드, 추후 DB 조회 없이 회원객체 생성할 예정"이라는 주석이 달려 있었습니다.
+
+| 인증 수단 | 75강 코드에서 실행되는 쿼리 |
+|---|---|
+| apiKey | `findByApiKey`: apiKey로 회원 SELECT |
+| 엑세스 토큰 | `findById`: id로 회원 SELECT |
+
+결국 어떤 수단으로 인증하든 요청마다 회원 SELECT가 한 번씩 일어납니다. 엑세스 토큰은 서명만 확인하면 DB 없이 믿을 수 있는데(63·76강), 그 장점을 버리고 있는 셈입니다. 이 강에서는 이 문제를 짚고, 84강에서 토큰의 정보만으로 `Member` 객체를 직접 만들어 이 `findById`를 없앱니다.
+
+## 83강: 트랜잭션이 중첩되어도 가장 바깥쪽 트랜잭션만 작동한다 (커밋 없음)
+
+`@Transactional`이 붙은 메서드 안에서 다시 `@Transactional`이 붙은 메서드를 부르면 트랜잭션이 겹칩니다. 예를 들어 글 작성 API `write`에는 `@Transactional`이 붙어 있고, 그 안에서 부르는 서비스나 리포지터리 메서드에도 트랜잭션 설정이 있을 수 있습니다. 강의 제목대로, 이렇게 중첩되어도 **실제로 작동하는 것은 가장 바깥쪽 트랜잭션 하나**입니다. 안쪽 메서드는 이미 열려 있는 바깥 트랜잭션에 그대로 참여합니다.
+
+**트랜잭션과 영속성 컨텍스트의 관계**
+
+- **트랜잭션**은 "이 작업을 한 번에 처리하겠다"는 약속입니다. 은행에서 돈을 보내다가 중간에 문제가 생기면 처음 상태로 되돌리는 것과 같습니다.
+- **영속성 컨텍스트**는 엔티티를 잠깐 기억해 두는 공간입니다. 자바 객체를 DB와 연결해서 관리해 줍니다.
+- 트랜잭션이 시작되면 영속성 컨텍스트도 함께 만들어지고, 트랜잭션이 끝나면(커밋 또는 롤백) 영속성 컨텍스트도 함께 정리됩니다.
+- 즉 **트랜잭션이 열려 있는 동안만 영속성 컨텍스트가 살아 있습니다.** 이렇게 해서 DB와 자바 객체의 상태를 안전하게 맞춥니다.
+
+## 84강: JPA를 거치지 않고 엑세스 토큰으로 `Member` 객체를 직접 만들기
+
+82강에서 짚은 `findById`를 없앱니다. 엑세스 토큰의 서명이 맞으면 그 안의 `id`와 `username`은 우리가 발급한 그대로이므로 믿을 수 있습니다(76강). 그렇다면 DB에서 회원을 다시 읽어 올 필요 없이, **토큰에 든 값으로 `Member` 객체를 `new`로 직접 만들면** 됩니다. 이제 엑세스 토큰이 유효한 요청은 인증 과정에서 회원 SELECT가 일어나지 않습니다.
+
+이렇게 만든 `Member`는 DB에서 조회한 엔티티가 아니라 `id`와 `username`만 채워진 객체입니다. 비밀번호, 닉네임, apiKey, 생성일 등은 비어 있습니다. 이 점 때문에 생기는 문제는 85강에서 다룹니다.
+
+커밋은 두 개입니다. 071에서 기능을 구현하고, 072에서 `Member`가 부모 클래스의 `id` 필드를 직접 건드리지 않고 `setId`를 쓰도록 다듬습니다.
+
+### 커밋 071: 엑세스 토큰의 `id`·`username`으로 `Member`를 직접 생성, `findById` 제거 (84강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/rq/Rq.java` | `getActor`에서 엑세스 토큰이 유효하면 `findById` 대신 `new Member(id, username)`으로 회원 객체를 만듦 |
+| `src/main/java/com/back/domain/member/member/entity/Member.java` | `id`와 `username`만 받는 생성자 추가, 쓰이지 않던 `import lombok.Setter` 삭제 |
+| `src/main/java/com/back/global/jpa/entity/BaseEntity.java` | `id` 필드를 `private`에서 `protected`로 바꿔 자식 클래스(`Member`)가 직접 값을 넣을 수 있게 함 |
+
+엑세스 토큰으로 인증할 때 DB 조회가 사라집니다. apiKey로 인증하는 경로(`findByApiKey`)는 그대로입니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 071 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `BaseEntity.java`**
+
+```java
+20  public abstract class BaseEntity {
+21      @Id
+22      @GeneratedValue(strategy = IDENTITY)
+23      protected int id;
+```
+
+- **[23]** `private`을 `protected`로 바꿨습니다. `private` 필드는 선언한 클래스 안에서만 쓸 수 있어서, `BaseEntity`를 상속한 `Member`라도 `this.id = ...`처럼 값을 넣을 수 없습니다. `protected`는 **자식 클래스에서도 접근할 수 있게** 해 줍니다.
+  - 지금까지는 `id`를 직접 넣을 일이 없었습니다. `@GeneratedValue(strategy = IDENTITY)` 때문에 저장할 때 DB가 번호를 매겨 주고, JPA가 그 값을 필드에 채웠기 때문입니다. 이번에는 DB를 거치지 않고 토큰의 `id`를 우리가 직접 넣어야 해서 바꿉니다.
+  - `@Getter`가 클래스에 붙어 있으므로 `getId()`는 그대로입니다.
+
+**② `Member.java`**
+
+```java
+22      public Member(int id, String username) {
+23          this.id = id;
+24          this.username = username;
+25      }
+```
+
+- **[22~25]** 엑세스 토큰에서 꺼낸 두 값만으로 회원 객체를 만드는 생성자입니다. `password`, `nickname`, `apiKey`는 채우지 않으므로 `null`입니다.
+  - **[23]** `id`는 `BaseEntity`의 필드입니다. ①에서 `protected`로 바꿨기 때문에 자식 클래스인 `Member`에서 바로 대입할 수 있습니다.
+  - 기존 생성자 `Member(String username, String password, String nickname)`과는 매개변수 개수와 타입이 달라서 둘 다 둘 수 있습니다(생성자 오버로딩).
+- 이 파일 맨 위의 `import lombok.Setter;`는 클래스 어디에서도 쓰이지 않던 import라 함께 지웠습니다.
+
+**③ `Rq.java`**
+
+```java
+47          if (!accessToken.isBlank()) {
+48              Map<String, Object> payload = memberService.payload(accessToken);
+49
+50              if (payload != null) {
+51                  int id = (int) payload.get("id");
+52                  String username = (String) payload.get("username");
+53
+54                  member = new Member(id, username);
+55              }
+56          }
+```
+
+- **[51]** 토큰의 `id`를 꺼내는 것은 75강과 같습니다.
+- **[52]** `username`도 꺼냅니다. 72강의 `authTokenService.payload`가 돌려주는 `Map`에 `id`와 `username`이 들어 있습니다. `Map<String, Object>`의 값은 `Object` 타입이므로 `(String)`으로 형변환합니다.
+- **[54]** 75강의 `memberService.findById(id).orElse(null)`이 `new Member(id, username)`으로 바뀌었습니다. **DB를 보지 않고** 객체를 만듭니다. 주석 "임시코드, 추후 DB 조회 없이 회원객체 생성할 예정"이 말하던 작업이 이것입니다.
+  - 서명 검증을 통과한 토큰이므로 이 값을 믿어도 됩니다(63·76강).
+  - 대신 이 `Member`는 JPA가 DB에서 읽어 온 엔티티가 아니므로 닉네임 같은 나머지 정보는 비어 있습니다.
+- 그 아래의 apiKey 대체 경로(`member == null`일 때 `findByApiKey`)는 바뀌지 않았습니다.
+
+| 경우 | 요청 | 회원을 얻는 방법 |
+|---|---|---|
+| apiKey만 | `Authorization: Bearer {apiKey}` | `findByApiKey` (DB 조회) |
+| apiKey + 유효한 엑세스 토큰 | `Authorization: Bearer {apiKey} {accessToken}` | `new Member(id, username)` (**DB 조회 없음**) |
+| apiKey + 만료·위조된 엑세스 토큰 | `Authorization: Bearer {apiKey} {잘못된 토큰}` | `findByApiKey` (DB 조회) |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (31개)
