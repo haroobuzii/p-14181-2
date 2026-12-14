@@ -135,6 +135,7 @@
 | `098` | 커스텀 필터를 UsernamePasswordAuthenticationFilter 앞에 배치 (105강) |
 | `099` | 필터의 System.out.println을 logger.debug로 교체 (105강) |
 | `100` | com.back 패키지 로그 레벨을 DEBUG로 설정 (105강) |
+| `101` | 실험 1, 필터에서 /api/ 요청을 모두 404로 막기 (107강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -7751,3 +7752,109 @@ console.log(`accessToken 교체 : ${accessToken}`);
 - `application.yaml`에 두었으므로 개발(`dev`)·테스트(`test`) 프로필 모두에 적용됩니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (37개)
+
+## 106강: 로그 레벨, 개발·테스트 환경에서는 DEBUG로 (커밋 없음)
+
+105강에서 만든 `CustomAuthenticationFilter`는 `logger.debug(...)`로 요청 URI를 찍습니다. 그런데 스프링 부트의 기본 로그 레벨은 `INFO`라서, 아무 설정이 없으면 `debug`로 찍은 로그는 화면에 나오지 않습니다. 105강 마지막 커밋에서 `application.yaml`의 `logging.level`에 `com.back: DEBUG`를 넣어 둔 것이 이 때문입니다. 이 설정은 "`com.back` 패키지 아래 클래스들은 `DEBUG` 이상 로그를 출력하라"는 뜻입니다.
+
+**로그 레벨 표**
+
+| 레벨명 | 숫자 | 설명 |
+|---|---|---|
+| TRACE | 0 | 가장 상세한 로그, 디버깅용 |
+| DEBUG | 1 | 개발/디버깅용, 상세 정보 |
+| INFO | 2 | 디폴트, 일반적인 정보, 서비스 상태 |
+| WARN | 3 | 경고, 문제 가능성 있음 |
+| ERROR | 4 | 에러, 예외 발생 |
+| FATAL | 5 | 치명적 에러, 시스템 중단 가능 |
+
+- 숫자가 낮을수록 더 상세하고 사소한 로그입니다. 레벨을 정하면 **그 레벨 이상**만 출력됩니다. 예를 들어 `INFO`로 두면 `TRACE`, `DEBUG`는 나오지 않고 `INFO`, `WARN`, `ERROR`만 나옵니다.
+- 보통 운영 환경에서는 `INFO` 이상만 출력합니다.
+- 개발·테스트 환경에서는 `DEBUG`로 낮춰 두는 것이 좋습니다. 그래야 필터 안에서 찍는 `logger.debug` 같은 로그로 요청이 어떻게 처리되는지 따라갈 수 있습니다. 107강 이후 필터 실험에서도 이 로그를 보며 진행합니다.
+
+## 107강: `CustomAuthenticationFilter`에서 여러 가지 실험
+
+105강에서 `UsernamePasswordAuthenticationFilter` 앞에 끼워 넣은 `CustomAuthenticationFilter`는 아직 로그만 찍고 그대로 통과시킵니다. 앞으로 이 필터에서 인증을 처리할 텐데, 그 전에 필터가 요청을 **막을 수도 있고**, **다음으로 넘기지 않으면 요청이 멈춘다**는 것을 직접 확인해 봅니다.
+
+필터의 핵심은 `filterChain.doFilter(request, response)` 한 줄입니다. 이 줄을 부르면 요청이 다음 필터로, 결국 컨트롤러까지 갑니다. 부르지 않으면 요청은 필터에서 끝나고, 그때까지 `response`에 써 둔 내용이 그대로 응답이 됩니다.
+
+커밋은 세 개로 나뉩니다. 101은 `/api/`로 시작하는 요청을 모두 404로 막는 실험, 102는 `doFilter` 호출을 없애는 실험, 103은 105강 상태로 되돌리기입니다.
+
+### 커밋 101: 실험 1, 필터에서 `/api/` 요청을 모두 404로 막기 (107강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/security/CustomAuthenticationFilter.java` | URI가 `/api/`로 시작하면 다음 필터로 넘기지 않고 404 JSON 응답을 직접 써서 끝냄 |
+
+필터가 컨트롤러보다 먼저 요청을 받아 **막을 수 있다**는 것을 확인하는 실험 커밋입니다. 이 커밋에서는 모든 API 요청이 컨트롤러에 닿지 못하고 같은 404 응답을 받으므로, 기존 API 테스트들이 기대하는 응답과 다릅니다. 103에서 되돌립니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 101 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `CustomAuthenticationFilter.java`**
+
+```java
+17      protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain) throws ServletException, IOException {
+18          logger.debug("Processing request for " + request.getRequestURI());
+19
+20          if (request.getRequestURI().startsWith("/api/")) {
+21              response.setStatus(HttpServletResponse.SC_NOT_FOUND);
+22              response.setContentType("application/json;charset=UTF-8");
+23              response.getWriter().write("{\"resultCode\": \"404-1\", \"msg\": \"메롱\"}");
+24              return;
+25          }
+26
+27          filterChain.doFilter(request, response);
+28      }
+```
+
+- **[18]** 106강에서 본 `DEBUG` 로그입니다. `com.back: DEBUG` 설정 덕분에 요청마다 URI가 출력됩니다.
+- **[20]** `getRequestURI()`는 요청 경로(예: `/api/v1/posts`)를 돌려줍니다. `/api/`로 시작하는 요청만 골라 막습니다. h2-console이나 favicon 같은 요청은 [27]로 가서 평소대로 처리됩니다.
+- **[21]** 응답 상태 코드를 404로 정합니다. `HttpServletResponse.SC_NOT_FOUND`는 숫자 `404`를 담은 상수입니다.
+- **[22]** 응답 본문이 JSON이고 UTF-8로 인코딩된다고 알립니다. 한글 `메롱`이 깨지지 않게 `charset=UTF-8`을 함께 적었습니다.
+- **[23]** `response.getWriter()`로 응답 본문에 글자를 직접 씁니다. 컨트롤러가 `RsData`를 돌려줄 때 스프링이 JSON으로 바꿔 주던 일을 여기서는 손으로 하는 셈입니다. 자바 문자열 안의 `\"`는 큰따옴표 문자 자체입니다. 실제로 나가는 본문은 `{"resultCode": "404-1", "msg": "메롱"}`입니다.
+- **[24]** `return`으로 메서드를 끝내므로 [27]의 `filterChain.doFilter`가 불리지 않습니다. 요청은 다음 필터로도, 컨트롤러로도 가지 않고 여기서 끝나며, [21~23]에서 써 둔 내용이 그대로 응답이 됩니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| API 요청 | `GET /api/v1/posts` 등 `/api/`로 시작하는 모든 요청 | `404`, `{"resultCode": "404-1", "msg": "메롱"}` |
+| API가 아닌 요청 | `/h2-console` 등 | 평소와 같음 |
+
+**테스트 결과**: `./gradlew test` 37개 중 33개 실패
+
+- 실패: `ApiV1MemberControllerTest > 회원가입`
+- 실패: `ApiV1MemberControllerTest > 로그인`
+- 실패: `ApiV1MemberControllerTest > 내 정보`
+- 실패: `ApiV1MemberControllerTest > 내 정보, with apiKey Cookie`
+- 실패: `ApiV1MemberControllerTest > 로그아웃`
+- 실패: `ApiV1MemberControllerTest > 엑세스 토큰이 만료되었거나 유효하지 않다면 apiKey를 통해서 재발급`
+- 실패: `ApiV1PostControllerTest > 글 작성`
+- 실패: `ApiV1PostControllerTest > 글 수정`
+- 실패: `ApiV1PostControllerTest > 글 삭제`
+- 실패: `ApiV1PostControllerTest > 글 단건조회`
+- 실패: `ApiV1PostControllerTest > 글 다건조회`
+- 실패: `ApiV1PostControllerTest > 글 단건조회, 404`
+- 실패: `ApiV1PostControllerTest > 글 작성, without title`
+- 실패: `ApiV1PostControllerTest > 글 작성, without content`
+- 실패: `ApiV1PostControllerTest > 글 작성, with wrong json syntax`
+- 실패: `ApiV1PostControllerTest > 글 쓰기, without authorization header`
+- 실패: `ApiV1PostControllerTest > 글 쓰기, with wrong authorization header`
+- 실패: `ApiV1PostControllerTest > 글 수정, without permission`
+- 실패: `ApiV1PostControllerTest > 글 삭제, without permission`
+- 실패: `ApiV1PostControllerTest > 글 쓰기, with wrong apiKey, with valid accessToken`
+- 실패: `ApiV1PostControllerTest > 글 쓰기, with wrong apiKey cookie, with valid accessToken cookie`
+- 실패: `ApiV1AdmPostControllerTest > count`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 단건조회`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 다건조회`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 삭제`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 수정`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 작성`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 수정, without permission`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 삭제, without permission`
+- 실패: `ApiV1AdmMemberControllerTest > 다건조회`
+- 실패: `ApiV1AdmMemberControllerTest > 단건조회`
+- 실패: `ApiV1AdmMemberControllerTest > 다건조회, without permission`
+- 실패: `ApiV1AdmMemberControllerTest > 단건조회, without permission`
