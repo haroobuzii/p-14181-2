@@ -132,6 +132,7 @@
 | `095` | SecurityConfig 추가, 모든 요청 허용과 CSRF 비활성화 (97강) |
 | `096` | PasswordEncoder로 비밀번호 암호화 저장과 비교 (104강) |
 | `097` | 요청 URI를 출력하는 CustomAuthenticationFilter 추가 (105강) |
+| `098` | 커스텀 필터를 UsernamePasswordAuthenticationFilter 앞에 배치 (105강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -7645,5 +7646,41 @@ console.log(`accessToken 교체 : ${accessToken}`);
 - **[17]** 필터의 본체입니다. 요청(`request`), 응답(`response`)과 함께 **나머지 필터들의 줄**인 `filterChain`을 받습니다. 100강에서 본 것처럼 필터는 액션 메서드보다 먼저 요청을 가로채므로, 이 시점에는 아직 컨트롤러가 실행되지 않았습니다.
 - **[18]** 필터가 실행되었는지 확인하려고 요청 URI(예: `/api/v1/adm/posts/count`)를 콘솔에 출력합니다. 다음 커밋들에서 로거로 바꿉니다.
 - **[20]** `filterChain.doFilter(request, response)`는 "내 일은 끝났으니 **다음 필터로 넘겨라**"입니다. 이 줄이 없으면 요청이 여기서 멈춰 컨트롤러까지 가지 못합니다. 나중에 이 줄 앞에서 인증 정보를 준비해 두면, 뒤따르는 시큐리티 필터와 컨트롤러가 그것을 쓰게 됩니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (37개)
+
+### 커밋 098: `CustomAuthenticationFilter`를 `UsernamePasswordAuthenticationFilter` 바로 앞에 배치 (105강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/security/SecurityConfig.java` | `CustomAuthenticationFilter`를 주입받아 `addFilterBefore`로 `UsernamePasswordAuthenticationFilter` 앞에 추가 |
+
+102강에서 말한 "정확한 타이밍"을 지정합니다. 우리 필터가 시큐리티 필터 체인 안에서, 인증 여부를 최종 평가하는 `UsernamePasswordAuthenticationFilter` **바로 전에** 실행됩니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 098 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `SecurityConfig.java`**
+
+```java
+12  import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+13
+14  @Configuration
+15  @RequiredArgsConstructor
+16  public class SecurityConfig {
+17      private final CustomAuthenticationFilter customAuthenticationFilter;
+...
+40                  .csrf(AbstractHttpConfigurer::disable)
+41                  .addFilterBefore(customAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
+42
+43          return http.build();
+```
+
+- **[15, 17]** 97강부터 붙어 있던 `@RequiredArgsConstructor`가 이제 쓸모를 얻습니다. `final` 필드 `customAuthenticationFilter`를 받는 생성자가 만들어지고, 097에서 `@Component`로 등록한 필터 빈이 주입됩니다.
+- **[41]** `addFilterBefore(넣을 필터, 기준 필터 클래스)`는 시큐리티 필터 체인에서 **기준 필터 바로 앞에** 우리 필터를 끼워 넣습니다. 기준은 `UsernamePasswordAuthenticationFilter.class`이므로, 102강의 그림대로 "우리 필터 → (인증 평가) → 인증·인가 → 컨트롤러" 순서가 됩니다.
+  - [40]의 끝에 있던 `;`가 [41]로 옮겨 가며 메서드 체인이 한 단계 이어졌습니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (37개)
