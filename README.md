@@ -133,6 +133,7 @@
 | `096` | PasswordEncoder로 비밀번호 암호화 저장과 비교 (104강) |
 | `097` | 요청 URI를 출력하는 CustomAuthenticationFilter 추가 (105강) |
 | `098` | 커스텀 필터를 UsernamePasswordAuthenticationFilter 앞에 배치 (105강) |
+| `099` | 필터의 System.out.println을 logger.debug로 교체 (105강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -7682,5 +7683,39 @@ console.log(`accessToken 교체 : ${accessToken}`);
 - **[15, 17]** 97강부터 붙어 있던 `@RequiredArgsConstructor`가 이제 쓸모를 얻습니다. `final` 필드 `customAuthenticationFilter`를 받는 생성자가 만들어지고, 097에서 `@Component`로 등록한 필터 빈이 주입됩니다.
 - **[41]** `addFilterBefore(넣을 필터, 기준 필터 클래스)`는 시큐리티 필터 체인에서 **기준 필터 바로 앞에** 우리 필터를 끼워 넣습니다. 기준은 `UsernamePasswordAuthenticationFilter.class`이므로, 102강의 그림대로 "우리 필터 → (인증 평가) → 인증·인가 → 컨트롤러" 순서가 됩니다.
   - [40]의 끝에 있던 `;`가 [41]로 옮겨 가며 메서드 체인이 한 단계 이어졌습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (37개)
+
+### 커밋 099: `System.out.println` 대신 `logger.debug` 사용, 아직은 출력되지 않음 (105강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/security/CustomAuthenticationFilter.java` | 요청 URI 출력을 `System.out.println`에서 `logger.debug`로 교체 |
+
+콘솔 직접 출력 대신 로거를 씁니다. 그런데 강의 커밋 메시지대로 **로그 레벨이 맞지 않아서 이 로그는 출력되지 않습니다**. 다음 커밋(100)에서 로그 레벨을 조정합니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 099 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `CustomAuthenticationFilter.java`**
+
+```java
+15  public class CustomAuthenticationFilter extends OncePerRequestFilter {
+16      @Override
+17      protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain) throws ServletException, IOException {
+18          logger.debug("Processing request for " + request.getRequestURI());
+19
+20          filterChain.doFilter(request, response);
+21      }
+22  }
+```
+
+- **[18]** `logger`는 이 클래스에서 선언하지 않았는데도 쓸 수 있습니다. 부모 쪽(`OncePerRequestFilter`가 상속하는 스프링의 필터 기반 클래스)에 이미 `logger` 필드가 있기 때문입니다. 그래서 import도 추가되지 않았습니다.
+  - `debug`는 로그 레벨 중 **DEBUG** 레벨로 남긴다는 뜻입니다. 로그는 레벨(TRACE < DEBUG < INFO < WARN < ERROR)마다 출력할지 말지를 설정으로 정할 수 있어서, `System.out.println`과 달리 코드를 지우지 않고도 켜고 끌 수 있습니다.
+  - 따로 설정하지 않은 패키지는 INFO 이상만 출력하므로 DEBUG 로그인 이 줄은 보이지 않습니다.
+  - 로거가 클래스 이름을 알고 있으므로, 메시지 앞의 `"CustomAuthenticationFilter: "`는 지웠습니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (37개)
