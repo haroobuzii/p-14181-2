@@ -141,6 +141,7 @@
 | `104` | 필터에서 인증 불필요 요청 패스, apiKey·accessToken 추출 (108강) |
 | `105` | PasswordEncoder 빈을 AppConfig로 옮겨 순환참조 해결 (108강) |
 | `106` | apiKey와 accessToken이 둘 다 없으면 필터 통과 (110강) |
+| `107` | 필터에서 accessToken 또는 apiKey로 인증 수행 (111강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -8237,3 +8238,111 @@ Relying upon circular references is discouraged and they are prohibited by defau
 | 인증정보 있음 | apiKey나 엑세스 토큰 중 하나 이상 | [66]에서 통과 (111강에서 인증 추가) |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (37개)
+
+## 111강: accessToken, apiKey 둘 중 하나라도 있으면 인증 수행
+
+110강에서 인증정보가 하나도 없는 요청은 통과시켰습니다. 이번에는 반대로 apiKey나 엑세스 토큰이 **하나라도 있으면** 필터에서 인증을 수행합니다. 방식은 75강 이후의 `Rq.getActor`와 같습니다. 엑세스 토큰이 유효하면 토큰 안의 정보로 회원 객체를 만들고, 아니면 apiKey로 DB에서 회원을 찾고, 엑세스 토큰이 왔는데 유효하지 않았다면 새 엑세스 토큰을 발급해 쿠키와 헤더에 실어 줍니다.
+
+강의 노트에 따르면 지금은 `Rq.getActor`의 로직과 **중복**됩니다. 인증은 요청당 필터에서 딱 한 번만 하면 되므로, `Rq.getActor` 쪽 로직은 나중에 제거할 예정입니다.
+
+강의 제목대로 이 커밋에서는 `ApiV1PostControllerTest`의 `t11`(잘못된 apiKey로 글 쓰기)이 실패합니다. 필터에서 던진 `ServiceException`은 컨트롤러 밖에서 나온 예외라 11강의 `GlobalExceptionHandler`가 처리하지 못하기 때문입니다. 112강에서 고칩니다.
+
+### 커밋 107: 필터에서 accessToken 또는 apiKey로 인증 수행 (111강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/security/CustomAuthenticationFilter.java` | `MemberService` 주입. 엑세스 토큰이 유효하면 payload로 `Member` 객체를 만들고, 아니면 apiKey로 회원 조회(실패 시 `401-3`). 엑세스 토큰이 왔는데 유효하지 않았으면 새로 발급해 쿠키·헤더에 설정 |
+| `src/main/java/com/back/global/rq/Rq.java` | 필터에서 쓸 수 있도록 `setHeader`를 `private`에서 `public`으로 변경 |
+
+필터가 실제로 회원을 확인하기 시작합니다. 확인 방식은 현재 `Rq.getActor`의 로직을 그대로 옮긴 것이고, 이번 커밋에서는 두 곳에 같은 로직이 있습니다. 필터에서 찾은 `member`는 아직 어디에도 넘기지 않습니다.
+
+이 커밋에서는 `ApiV1PostControllerTest.t11`(`Authorization: Bearer wrong-api-key`로 글 쓰기)이 실패합니다(강의 제목 "t11 실패"). `t11`은 `ApiV1PostController.write`가 처리하고 `401-3` JSON이 오기를 기대하는데, 이제 잘못된 apiKey는 필터의 [89]에서 `ServiceException`이 되어 컨트롤러에 닿지 않고, 그 예외를 JSON 응답으로 바꿔 줄 곳도 없기 때문입니다. 112에서 고칩니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 107 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Rq.java`**
+
+```java
+86      public void setHeader(String name, String value) {
+```
+
+- **[86]** 응답 헤더를 설정하는 메서드입니다. 108강의 `getHeader`, `getCookieValue`와 같은 이유로 `public`이 됩니다. `setCookie`는 이미 `public`이었습니다.
+
+**② `CustomAuthenticationFilter.java`**
+
+```java
+  3  import com.back.domain.member.member.entity.Member;
+  4  import com.back.domain.member.member.service.MemberService;
+...
+ 21  public class CustomAuthenticationFilter extends OncePerRequestFilter {
+ 22      private final MemberService memberService;
+ 23      private final Rq rq;
+...
+ 62          boolean isApiKeyExists = !apiKey.isBlank();
+ 63          boolean isAccessTokenExists = !accessToken.isBlank();
+ 64
+ 65          if (!isApiKeyExists && !isAccessTokenExists) {
+ 66              filterChain.doFilter(request, response);
+ 67              return;
+ 68          }
+ 69
+ 70          Member member = null;
+ 71          boolean isAccessTokenValid = false;
+ 72
+ 73          if (isAccessTokenExists) {
+ 74              Map<String, Object> payload = memberService.payload(accessToken);
+ 75
+ 76              if (payload != null) {
+ 77                  int id = (int) payload.get("id");
+ 78                  String username = (String) payload.get("username");
+ 79                  String name = (String) payload.get("name");
+ 80                  member = new Member(id, username, name);
+ 81
+ 82                  isAccessTokenValid = true;
+ 83              }
+ 84          }
+ 85
+ 86          if (member == null) {
+ 87              member = memberService
+ 88                      .findByApiKey(apiKey)
+ 89                      .orElseThrow(() -> new ServiceException("401-3", "API 키가 유효하지 않습니다."));
+ 90          }
+ 91
+ 92          if (isAccessTokenExists && !isAccessTokenValid) {
+ 93              String actorAccessToken = memberService.genAccessToken(member);
+ 94
+ 95              rq.setCookie("accessToken", actorAccessToken);
+ 96              rq.setHeader("Authorization", actorAccessToken);
+ 97          }
+ 98
+ 99          filterChain.doFilter(request, response);
+100     }
+```
+
+- **[22]** 토큰 검증·회원 조회·토큰 발급에 쓸 `MemberService`를 주입받습니다. 105에서 순환참조를 끊어 두었으므로 필터가 `MemberService`를 직접 받아도 문제없습니다.
+- **[65~68]** 110강의 분기입니다. 여기를 지나 [70]에 왔다면 apiKey나 엑세스 토큰 중 **하나 이상은 있다**는 뜻입니다.
+- **[70~71]** 찾은 회원과 "엑세스 토큰이 유효했는가"를 담을 변수입니다. 처음에는 못 찾았고(`null`), 유효하지 않다(`false`)고 두고 시작합니다.
+- **[73~84]** **1단계: 엑세스 토큰으로 시도.** 엑세스 토큰이 왔을 때만 72강의 `payload`로 서명을 검증하며 내용을 꺼냅니다.
+  - **[76]** 위조됐거나 만료된 토큰이면 `payload`가 `null`이라 이 블록을 건너뜁니다. 예외를 던지지 않으므로 2단계로 넘어갈 수 있습니다.
+  - **[77~80]** 토큰 안의 `id`, `username`, `name`으로 `Member` 객체를 **DB 조회 없이** 만듭니다. `Member`의 `(int id, String username, String name)` 생성자를 씁니다. `payload.get(...)`의 반환 타입이 `Object`라서 `(int)`, `(String)`으로 형변환합니다. `Rq.getActor`의 현재 코드와 같은 방식입니다.
+  - **[82]** 여기까지 왔다면 토큰이 유효했다고 기록합니다.
+- **[86~90]** **2단계: apiKey로 대체.** 1단계에서 회원을 얻지 못했으면(토큰이 없거나 유효하지 않으면) apiKey로 DB에서 찾고, 없으면 `401-3` 예외를 던집니다.
+- **[92~97]** **엑세스 토큰 재발급.** 엑세스 토큰을 보냈는데 유효하지 않았다면(예: 만료), [86~90]에서 apiKey로 찾은 회원으로 새 토큰을 만들어 `accessToken` 쿠키와 `Authorization` 응답 헤더에 실어 줍니다. 그러면 다음 요청부터는 새 토큰을 쓸 수 있습니다. `Rq.getActor`에 있는 것과 같은 코드입니다.
+- **[99]** 인증을 통과한 요청을 다음으로 넘깁니다. 이번 커밋에서는 찾은 `member`를 다른 곳에 전달하지 않으므로, 컨트롤러에서는 여전히 `Rq.getActor`가 같은 확인을 한 번 더 합니다. 강의 노트대로 인증은 요청당 필터에서 한 번이면 되므로, `Rq.getActor`의 로직은 나중에 제거될 예정입니다.
+- `Rq.getActor`와 다른 점이 하나 있습니다. `getActor`는 apiKey가 비어 있으면 `401-1`을 던지지만, 이 필터에는 그 검사가 없습니다. 유효한 엑세스 토큰만 있고 apiKey가 없는 요청은 필터를 통과합니다(이후 `getActor`를 부르는 API라면 거기서 `401-1`).
+
+| 경우 | 요청 | 필터의 동작 |
+|---|---|---|
+| 인증정보 없음 | 헤더·쿠키 없음 | 그대로 통과 (110강) |
+| 유효한 엑세스 토큰 | `Authorization: Bearer {apiKey} {accessToken}` | 토큰으로 `Member` 생성, 통과 |
+| 엑세스 토큰 만료·위조, apiKey 정상 | `Authorization: Bearer {apiKey} {잘못된 토큰}` | apiKey로 회원 조회, 새 토큰을 쿠키·헤더에 설정, 통과 |
+| apiKey만, 정상 | `Authorization: Bearer {apiKey}` | apiKey로 회원 조회, 통과 |
+| apiKey가 틀림 (엑세스 토큰 없음) | `Authorization: Bearer wrong-api-key` | `ServiceException("401-3", ...)` 발생, 컨트롤러에 닿지 않음 |
+
+**테스트 결과**: `./gradlew test` 37개 중 1개 실패
+
+- 실패: `ApiV1PostControllerTest > 글 쓰기, with wrong authorization header`
