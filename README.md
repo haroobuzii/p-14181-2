@@ -129,6 +129,7 @@
 | `092` | 관리자용 글 수 조회 GET /api/v1/adm/posts/count 구현 (94강) |
 | `093` | 관리자용 글 수 조회에 관리자 권한 체크 추가 (94강) |
 | `094` | 스프링 시큐리티 의존성 추가 (96강) |
+| `095` | SecurityConfig 추가, 모든 요청 허용과 CSRF 비활성화 (97강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -7294,3 +7295,68 @@ console.log(`accessToken 교체 : ${accessToken}`);
 - 실패: `ApiV1AdmMemberControllerTest > 단건조회`
 - 실패: `ApiV1AdmMemberControllerTest > 다건조회, without permission`
 - 실패: `ApiV1AdmMemberControllerTest > 단건조회, without permission`
+
+## 97강: 시큐리티 설정으로 모든 요청 허용, h2-console 접근 허용, CSRF 비활성화
+
+96강에서 의존성만 넣었더니 시큐리티가 기본 설정대로 모든 요청을 막았습니다. 이번 강에서는 `SecurityConfig`를 만들어 **우리가 정한 규칙**으로 시큐리티를 설정합니다. 아직 시큐리티가 우리 인증 방식을 모르므로, 우선은 시큐리티가 아무것도 막지 않게 해서 지금까지처럼 컨트롤러 안의 인증·인가(`rq.getActor()`, `isAdmin()` 등)가 그대로 동작하게 합니다.
+
+설정할 것은 세 가지입니다.
+
+- **모든 요청 허용**: 일단 시큐리티가 어떤 요청도 막지 않게 합니다.
+- **h2-console 접근 허용**: 개발 중에 쓰는 H2 콘솔 화면이 시큐리티 때문에 깨지지 않게 합니다.
+- **CSRF 비활성화**: 시큐리티 기본값인 CSRF 방어를 끕니다. REST API에서 왜 꺼도 되는지는 98강에서 설명합니다.
+
+### 커밋 095: `SecurityConfig` 추가, 모든 요청 허용·h2-console 허용·CSRF 비활성화 (97강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/security/SecurityConfig.java` | 새 파일. `SecurityFilterChain` 빈을 직접 정의해 모든 요청 허용, 같은 출처 프레임 허용, CSRF 비활성화 |
+
+시큐리티의 기본 설정 대신 우리가 만든 `SecurityFilterChain`이 쓰이게 됩니다. 시큐리티는 이제 요청을 막지 않고, 인증·인가는 지금까지처럼 컨트롤러 안에서 일어납니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 095 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `SecurityConfig.java`**
+
+```java
+11  @Configuration
+12  @RequiredArgsConstructor
+13  public class SecurityConfig {
+14      @Bean
+15      public SecurityFilterChain filterChain(HttpSecurity http) {
+16          http
+17                  .authorizeHttpRequests(
+18                          auth -> auth
+19                                  .requestMatchers("/favicon.ico").permitAll()
+20                                  .requestMatchers("/h2-console/**").permitAll()
+21                                  .requestMatchers("/**").permitAll()
+22                                  .anyRequest().authenticated()
+23                  )
+24                  .headers(
+25                          headers -> headers
+26                                  .frameOptions(
+27                                          HeadersConfigurer.FrameOptionsConfig::sameOrigin
+28                                  )
+29                  )
+30                  .csrf(AbstractHttpConfigurer::disable);
+31
+32          return http.build();
+33      }
+34  }
+```
+
+- **[11]** `@Configuration`은 이 클래스가 스프링 설정 클래스이고, 안의 `@Bean` 메서드가 돌려주는 객체를 빈으로 등록하라는 표시입니다. 패키지는 `com.back.global.security`로, 앞으로 시큐리티 관련 클래스를 여기에 모읍니다.
+- **[12]** `@RequiredArgsConstructor`는 `final` 필드를 받는 생성자를 만들어 주는 롬복 어노테이션인데, 지금은 `final` 필드가 없어서 하는 일이 없습니다. 105강에서 필드가 생깁니다.
+- **[14~15]** `SecurityFilterChain`은 "시큐리티가 요청마다 거치게 할 필터들과 규칙의 묶음"입니다. 이 빈을 직접 등록하면 96강에서 본 기본 설정 대신 이 설정이 쓰입니다. 스프링이 설정용 객체 `HttpSecurity`를 파라미터로 넣어 주고, 우리는 거기에 규칙을 적은 뒤 [32]에서 `http.build()`로 완성된 필터 체인을 만들어 돌려줍니다.
+- **[17~23]** `authorizeHttpRequests`는 **어떤 URL에 누가 접근할 수 있는지(인가 규칙)** 를 정합니다. `auth -> auth....`는 규칙을 적는 람다입니다.
+  - `requestMatchers("경로").permitAll()`은 그 경로를 누구에게나(로그인하지 않아도) 허용합니다. `/h2-console/**`의 `**`는 그 아래 모든 하위 경로를 뜻합니다.
+  - 규칙은 **위에서부터 차례로 맞춰 보고 처음 맞는 규칙**이 적용됩니다. [21]의 `/**`는 모든 경로에 맞으므로, 결국 **모든 요청이 허용**됩니다. 강의 제목의 "모든 요청 허용"이 이 줄입니다.
+  - [22]의 `anyRequest().authenticated()`는 "나머지 요청은 로그인한 사용자만"이라는 뜻이지만, [21]에서 이미 모든 요청이 걸러지므로 지금은 적용될 요청이 없습니다. [21]을 지우거나 좁히면 그때부터 의미가 생기는 줄입니다.
+- **[24~29]** 응답 헤더 설정입니다. 시큐리티는 기본적으로 응답 페이지가 다른 페이지의 프레임(`<iframe>` 등) 안에 표시되지 못하게 막는데, H2 콘솔 화면은 프레임으로 만들어져 있어서 이대로는 화면이 깨집니다. `frameOptions(... ::sameOrigin)`은 **같은 출처(우리 서버) 페이지 안에서는 프레임을 허용**하도록 바꿉니다. `HeadersConfigurer.FrameOptionsConfig::sameOrigin`은 `frame -> frame.sameOrigin()`을 짧게 쓴 메서드 참조입니다.
+- **[30]** `csrf(AbstractHttpConfigurer::disable)`로 CSRF 방어를 끕니다(`csrf -> csrf.disable()`과 같습니다). 시큐리티는 기본적으로 CSRF 토큰이 없는 `POST`·`PUT`·`DELETE` 같은 요청을 거절하므로, 켜 두면 글 쓰기·로그인 같은 우리 API가 막힙니다. REST API에서 꺼도 되는 이유는 98강에서 봅니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (37개)
