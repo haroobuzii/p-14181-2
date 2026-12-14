@@ -111,6 +111,7 @@
 | `075` | AuthTokenService가 엑세스 토큰에 name 추가 (86강) |
 | `076` | getActor가 토큰의 name 사용, 글 작성은 getActor만 사용 (86강) |
 | `077` | 내 정보 API는 findById로 최신 회원 정보 조회 (87강) |
+| `078` | 유효하지 않은 엑세스 토큰 재발급 테스트 추가 (88강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -6058,3 +6059,118 @@ JWT를 "만들기만 하고 출력해 보던" 테스트를 "만들고, 검증하
 - **[119]** `@Transactional(readOnly = true)`는 그대로입니다. 조회만 하므로 읽기 전용 트랜잭션 안에서 `findById`가 실행됩니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (31개)
+
+## 88강: 엑세스 토큰이 유효하지 않으면 apiKey로 재발급해 응답에 실어 주기
+
+75강부터 `getActor`는 엑세스 토큰이 만료되었거나 위조되었으면 apiKey로 다시 인증합니다. 요청은 성공하지만, 클라이언트는 여전히 쓸 수 없는 엑세스 토큰을 들고 있으므로 다음 요청부터는 계속 apiKey 경로(DB 조회)를 탑니다. 78강에서 말한 리프레시 토큰의 역할, 즉 **"엑세스 토큰이 만료되면 리프레시 토큰으로 새 엑세스 토큰을 받는다"** 를 아직 하지 않은 것입니다.
+
+이 강에서는 엑세스 토큰이 왔는데 유효하지 않으면, apiKey로 찾은 회원으로 **새 엑세스 토큰을 발급해 응답에 실어 줍니다.** `accessToken` 쿠키를 새 값으로 덮어쓰고, 같은 값을 응답 헤더 `Authorization`에도 넣습니다. 쿠키를 쓰는 브라우저는 자동으로 새 쿠키를 갖게 되고, 헤더로 보내는 클라이언트는 응답 헤더를 읽어 교체하면 됩니다.
+
+**엑세스 토큰 갱신을 누가 하나: 프론트 vs 백**
+
+| 방식 | 어떻게 하나 | 평가 |
+|---|---|---|
+| 프론트에서 갱신 | 가진 엑세스 토큰으로 요청 → 401이면 apiKey로 "엑세스 토큰 발급" API를 따로 호출 → 받은 토큰을 저장하고 원래 요청을 다시 보냄 | 굉장히 불편합니다. 요청마다 만료에 대비해야 하고 재시도(retry) 로직도 짜야 합니다. |
+| 백에서 갱신 v1 (이 강의 방식) | 요청마다 `Authorization: Bearer {apiKey} {accessToken}`을 보냄 → 백이 토큰을 갱신했다면 응답 헤더 `Authorization`에 새 토큰이 실려 옴 → 프론트는 그 값으로 교체 | 매 요청에 두 값을 실어 보내는 것은 살짝 불편하지만, **그 요청이 엑세스 토큰 만료로 실패하지 않는다는 보장**이 있습니다. |
+
+백에서 갱신하는 방식의 프론트 코드는 강의 노트 기준으로 이 정도입니다.
+
+```js
+const response = await fetch("http://localhost:8080/api/v1/posts/1", {
+    headers: {
+        Authorization: `Bearer ${apiKey} ${accessToken}`
+    }
+});
+
+if (response.headers.has('Authorization')) {
+    const accessToken = response.headers.get('Authorization');
+    localStorage.setItem("accessToken", accessToken);
+}
+```
+
+**Postman 설정**
+
+컬렉션의 모든 요청에 Post Response Script를 걸어, 응답 헤더에 새 엑세스 토큰이 있으면 컬렉션 변수 `accessToken`을 갱신합니다. 75강에서 컬렉션의 `Authorization`을 `{{apiKey}} {{accessToken}}`으로 설정했으므로 다음 요청부터 새 토큰이 쓰입니다.
+
+```js
+// 응답 헤더에서 Authorization 추출
+const accessToken = pm.response.headers.get("Authorization");
+
+// Authorization 헤더가 없으면 종료
+if (!accessToken) {
+    return;
+}
+
+// 컬렉션 변수 저장
+pm.collectionVariables.set("accessToken", accessToken);
+
+console.log(`accessToken 교체 : ${accessToken}`);
+```
+
+커밋은 두 개입니다. 078에서 재발급을 검사하는 테스트를 먼저 추가하고, 079에서 `Rq.getActor`에 재발급을 구현합니다.
+
+### 커밋 078: 유효하지 않은 엑세스 토큰을 apiKey로 재발급하는지 검사하는 테스트 추가 (88강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/member/member/controller/ApiV1MemberControllerTest.java` | `t7` 추가. 올바른 apiKey와 잘못된 엑세스 토큰으로 내 정보를 요청하면, 응답 헤더 `Authorization`과 `accessToken` 쿠키에 같은 새 토큰이 실려 오는지 검사 |
+
+구현보다 테스트를 먼저 추가합니다. 이 시점의 `Rq.getActor`는 apiKey로 인증만 하고 새 토큰을 발급하지 않으므로, 응답에 `Authorization` 헤더가 없어 `t7`은 실패합니다. 079에서 구현합니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 078 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1MemberControllerTest.java`**
+
+```java
+ 19  import static org.hamcrest.Matchers.blankOrNullString;
+ 20  import static org.hamcrest.Matchers.not;
+...
+200      @Test
+201      @DisplayName("엑세스 토큰이 만료되었거나 유효하지 않다면 apiKey를 통해서 재발급")
+202      void t7() throws Exception {
+203          Member actor = memberService.findByUsername("user1").get();
+204          String actorApiKey = actor.getApiKey();
+205
+206          ResultActions resultActions = mvc
+207                  .perform(
+208                          get("/api/v1/members/me")
+209                                  .header("Authorization", "Bearer " + actorApiKey + " wrong-access-token")
+210                  )
+211                  .andDo(print());
+212
+213          resultActions
+214                  .andExpect(handler().handlerType(ApiV1MemberController.class))
+215                  .andExpect(handler().methodName("me"))
+216                  .andExpect(status().isOk())
+217                  .andExpect(header().string("Authorization", not(blankOrNullString())))
+218                  .andExpect(
+219                          result -> {
+220                              Cookie accessTokenCookie = result.getResponse().getCookie("accessToken");
+221                              assertThat(accessTokenCookie.getValue()).isNotBlank();
+222                              assertThat(accessTokenCookie.getPath()).isEqualTo("/");
+223                              assertThat(accessTokenCookie.isHttpOnly()).isTrue();
+224
+225                              String headerAuthorization = result.getResponse().getHeader("Authorization");
+226                              assertThat(headerAuthorization).isNotBlank();
+227
+228                              assertThat(headerAuthorization).isEqualTo(accessTokenCookie.getValue());
+229                          }
+230                  );
+231      }
+```
+
+- **[203~204]** user1의 **진짜 apiKey**를 꺼냅니다.
+- **[209]** `Bearer {apiKey} wrong-access-token`: apiKey는 맞고, 엑세스 토큰 자리에는 서명이 맞을 수 없는 아무 문자열을 넣었습니다. 테스트 이름의 "만료되었거나 유효하지 않다면" 중 "유효하지 않은" 경우입니다. 만료된 토큰도 `payload`가 `null`이 되는 것은 같습니다(76강). `getActor`에서 `payload`가 `null`이 되어 apiKey 경로로 인증됩니다.
+- **[208], [215]** 요청 대상은 내 정보 API(`me`)입니다. 재발급은 `getActor` 안에서 일어나므로, `getActor`를 부르는 API라면 어느 것으로 확인해도 됩니다.
+- **[216]** apiKey로 인증되므로 요청 자체는 200으로 성공해야 합니다.
+- **[217]** `header().string(이름, 매처)`로 **응답 헤더** `Authorization`을 검사합니다. Hamcrest의 `blankOrNullString()`은 "`null`이거나 빈 문자열"이고, `not(...)`으로 뒤집었으므로 "값이 있어야 한다"는 뜻입니다. **[19~20]** 은 이 두 매처의 import입니다.
+- **[220~223]** 응답에 `accessToken` 쿠키가 있고, 값이 비어 있지 않으며, 74강의 로그인 쿠키와 같은 속성(`path=/`, `HttpOnly`)인지 확인합니다.
+- **[225~228]** 응답 헤더 `Authorization`의 값이 **쿠키 값과 똑같은지** 확인합니다. 새로 발급한 토큰 하나를 쿠키와 헤더 두 곳에 실어 보내라는 요구입니다. 헤더 값에는 `Bearer `가 붙지 않고 토큰 문자열만 들어가야 한다는 뜻이기도 합니다.
+
+**테스트 결과**: `./gradlew test` 32개 중 1개 실패
+
+- 실패: `ApiV1MemberControllerTest > 엑세스 토큰이 만료되었거나 유효하지 않다면 apiKey를 통해서 재발급`
