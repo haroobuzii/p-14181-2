@@ -120,6 +120,7 @@
 | `084` | 관리자용 회원 다건조회 테스트 추가 (90강) |
 | `085` | 내 정보 테스트를 간소화된 응답 양식으로 변경 (91강) |
 | `086` | 내 정보 API가 MemberWithUsernameDto를 그대로 반환 (91강) |
+| `087` | 관리자용 회원 단건조회 테스트 추가 (92강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -6661,3 +6662,61 @@ console.log(`accessToken 교체 : ${accessToken}`);
 | 로그인 안 함 | `GET /api/v1/members/me`, 헤더·쿠키 없음 | 401, `{"resultCode":"401-1","msg":"로그인 후 이용해주세요."}` |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (33개)
+
+## 92강: 관리자용 회원 단건조회 API
+
+90강의 다건조회에 이어, 회원 한 명을 `id`로 조회하는 `GET /api/v1/adm/members/{id}`를 만듭니다. 응답은 91강의 내 정보와 같은 `MemberWithUsernameDto` 하나입니다. 차이는 내 정보가 "로그인한 나"를 조회하는 데 비해, 이 API는 관리자가 **아무 회원이나** 주소의 `id`로 골라 조회한다는 점입니다.
+
+이번에는 다시 테스트를 먼저 쓰고(087) 구현합니다(088). 아직 관리자 체크는 없습니다(93강).
+
+### 커밋 087: 관리자용 회원 단건조회 테스트 추가 (92강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/member/member/controller/ApiV1AdmMemberControllerTest.java` | 단건조회 테스트 `t2` 추가 |
+
+**이 커밋의 `t2`는 실패하는 것이 정상입니다.** `ApiV1AdmMemberController`에 `GET /api/v1/adm/members/{id}`를 처리하는 `getItem` 메서드가 아직 없기 때문입니다. 테스트는 메서드 이름을 문자열(`"getItem"`)로만 확인하므로 컴파일은 됩니다. 다음 커밋(088)에서 구현합니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 087 커밋(원본 태그 092) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1AdmMemberControllerTest.java`**
+
+```java
+60      @Test
+61      @DisplayName("단건조회")
+62      void t2() throws Exception {
+63          int id = 1;
+64
+65          ResultActions resultActions = mvc
+66                  .perform(
+67                          get("/api/v1/adm/members/" + id)
+68                  )
+69                  .andDo(print());
+70
+71          Member member = memberService.findById(id).get();
+72
+73          resultActions
+74                  .andExpect(handler().handlerType(ApiV1AdmMemberController.class))
+75                  .andExpect(handler().methodName("getItem"))
+76                  .andExpect(status().isOk())
+77                  .andExpect(jsonPath("$.id").value(member.getId()))
+78                  .andExpect(jsonPath("$.createDate").value(Matchers.startsWith(member.getCreateDate().toString().substring(0, 20))))
+79                  .andExpect(jsonPath("$.modifyDate").value(Matchers.startsWith(member.getModifyDate().toString().substring(0, 20))))
+80                  .andExpect(jsonPath("$.username").value(member.getUsername()))
+81                  .andExpect(jsonPath("$.name").value(member.getName()));
+82      }
+```
+
+- **[63]** 1번 회원을 조회합니다. `BaseInitData`가 가장 먼저 만드는 `system` 회원입니다.
+- **[67]** 주소 끝에 `id`를 붙여 `GET /api/v1/adm/members/1`을 보냅니다. 다건조회와 마찬가지로 아직 인증정보는 보내지 않습니다.
+- **[71]** 기대값으로 쓸 회원을 테스트에서 직접 조회합니다. 75강에서 추가한 `MemberService.findById`입니다.
+- **[75]** 처리할 메서드 이름은 `getItem`입니다. 글 컨트롤러에서 다건조회 `getItems`, 단건조회 `getItem`으로 지은 것과 같은 규칙입니다.
+- **[77~81]** 응답은 배열이 아니라 객체 하나이므로 `$.id`처럼 최상위에서 바로 찾습니다. 항목은 `MemberWithUsernameDto`의 다섯 개입니다.
+
+**테스트 결과**: `./gradlew test` 34개 중 1개 실패
+
+- 실패: `ApiV1AdmMemberControllerTest > 단건조회`
