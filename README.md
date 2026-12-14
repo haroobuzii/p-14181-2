@@ -139,6 +139,7 @@
 | `102` | 실험 2, 필터에서 filterChain.doFilter 호출 제거 (107강) |
 | `103` | 필터 실험을 되돌려 원래 상태로 복구 (107강) |
 | `104` | 필터에서 인증 불필요 요청 패스, apiKey·accessToken 추출 (108강) |
+| `105` | PasswordEncoder 빈을 AppConfig로 옮겨 순환참조 해결 (108강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -8094,3 +8095,50 @@ console.log(`accessToken 교체 : ${accessToken}`);
 - 실패: `ApiV1AdmMemberControllerTest > 단건조회`
 - 실패: `ApiV1AdmMemberControllerTest > 다건조회, without permission`
 - 실패: `ApiV1AdmMemberControllerTest > 단건조회, without permission`
+
+### 커밋 105: `PasswordEncoder` 빈을 `AppConfig`로 옮겨 순환참조 해결 (108강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/security/SecurityConfig.java` | `passwordEncoder()` 빈 메서드와 관련 import 제거 |
+| `src/main/java/com/back/global/app/AppConfig.java` | `passwordEncoder()` 빈 메서드 추가 (`BCryptPasswordEncoder`) |
+
+104에서 생긴 순환참조를 끊어 앱이 다시 시작되게 합니다. `PasswordEncoder` 빈의 내용(`BCryptPasswordEncoder`)은 그대로이고, 그 빈을 만드는 **위치**만 바뀝니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 105 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `SecurityConfig.java`**
+
+```java
+12  @Configuration
+13  @RequiredArgsConstructor
+14  public class SecurityConfig {
+15      private final CustomAuthenticationFilter customAuthenticationFilter;
+16
+17      @Bean
+18      public SecurityFilterChain filterChain(HttpSecurity http) {
+```
+
+- **[15]** `SecurityConfig`는 여전히 생성자로 `CustomAuthenticationFilter`를 받습니다(105강).
+- 104강에서 넣었던 `passwordEncoder()` 빈 메서드가 [15]와 [17] 사이에서 빠졌습니다. `@Bean` 메서드는 그 메서드가 들어 있는 설정 클래스 빈이 있어야 호출될 수 있습니다. 그래서 `PasswordEncoder`가 여기 있는 동안에는 `PasswordEncoder`를 쓰는 `MemberService`가 `SecurityConfig`에 의존하게 되고, 그것이 109강에서 본 고리의 한 마디(`memberService → securityConfig`)였습니다.
+
+**② `AppConfig.java`**
+
+```java
+ 7  import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+ 8  import org.springframework.security.crypto.password.PasswordEncoder;
+...
+35      @Bean
+36      public PasswordEncoder passwordEncoder() {
+37          return new BCryptPasswordEncoder();
+38      }
+```
+
+- **[35~38]** `SecurityConfig`에 있던 메서드를 그대로 옮겼습니다. `AppConfig`도 `@Configuration` 클래스이므로 `@Bean` 메서드가 돌려주는 객체가 스프링 빈으로 등록됩니다. `MemberService`는 타입(`PasswordEncoder`)으로 빈을 주입받으므로 코드 수정 없이 이 빈을 받습니다.
+- `AppConfig`는 `CustomAuthenticationFilter`에 의존하지 않습니다. 이제 의존 관계는 `customAuthenticationFilter → rq → memberService → appConfig`로 끝나고, 다시 필터로 돌아오는 고리가 없습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (37개)
