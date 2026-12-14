@@ -138,6 +138,7 @@
 | `101` | 실험 1, 필터에서 /api/ 요청을 모두 404로 막기 (107강) |
 | `102` | 실험 2, 필터에서 filterChain.doFilter 호출 제거 (107강) |
 | `103` | 필터 실험을 되돌려 원래 상태로 복구 (107강) |
+| `104` | 필터에서 인증 불필요 요청 패스, apiKey·accessToken 추출 (108강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -7953,3 +7954,143 @@ console.log(`accessToken 교체 : ${accessToken}`);
 - **[20]** 다음 필터로 요청을 넘깁니다. 이 줄이 있어야 요청이 시큐리티의 나머지 필터를 거쳐 컨트롤러까지 갑니다(102 참고).
 
 **테스트 결과**: `./gradlew test` 전체 통과 (37개)
+
+## 108강: 인증·인가가 필요 없는 요청은 패스, apiKey·accessToken 얻기
+
+107강 실험으로 필터가 요청을 통과시키거나 막을 수 있다는 것을 확인했습니다. 이제 `CustomAuthenticationFilter`에서 실제 인증을 시작합니다. 첫 단계는 두 가지입니다.
+
+1. **검사할 필요가 없는 요청은 그냥 통과시킵니다.** `/api/`로 시작하지 않는 요청(h2-console, favicon 등)과, 로그인·로그아웃·회원가입처럼 로그인 전에 쓰는 API가 여기에 해당합니다.
+2. 나머지 API 요청에서는 75강의 `Rq.getActor`와 같은 방식으로 **헤더(`Bearer {apiKey} {accessToken}`) 또는 쿠키에서 apiKey와 엑세스 토큰을 꺼냅니다.** 이번 강에서는 꺼낸 값을 로그로 찍기만 합니다.
+
+값을 꺼내려고 필터가 `Rq`를 주입받자, 스프링 빈 사이에 순환참조가 생겨 앱이 시작되지 않습니다(자세한 해설은 109강). 그래서 커밋이 둘로 나뉩니다. 104는 강의 흐름대로 필터에 `Rq`를 쓰는 코드를 넣은 커밋이고, 105는 `PasswordEncoder` 빈을 `SecurityConfig`에서 `AppConfig`로 옮겨 순환참조를 끊는 커밋입니다.
+
+### 커밋 104: 필터에서 인증 불필요 요청은 패스, apiKey·accessToken 추출 (108강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/security/CustomAuthenticationFilter.java` | `Rq` 주입. API가 아닌 요청과 로그인·로그아웃·회원가입 요청은 바로 통과시키고, 나머지는 헤더 또는 쿠키에서 apiKey와 엑세스 토큰을 꺼내 로그로 찍음 |
+| `src/main/java/com/back/global/rq/Rq.java` | 필터에서 쓸 수 있도록 `getHeader`, `getCookieValue`를 `private`에서 `public`으로 변경 |
+
+필터가 요청에서 인증정보를 꺼내는 데까지 진행합니다. 꺼낸 값으로 아직 아무것도 하지 않고 로그만 찍습니다. 이 커밋에서는 `CustomAuthenticationFilter → Rq → MemberService → SecurityConfig → CustomAuthenticationFilter`의 순환참조 때문에 앱(테스트의 스프링 컨텍스트 포함)이 시작되지 않습니다. 105에서 고치고, 109강에서 오류를 해설합니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 104 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Rq.java`**
+
+```java
+79      public String getHeader(String name, String defaultValue) {
+...
+96      public String getCookieValue(String name, String defaultValue) {
+```
+
+- **[79], [96]** 52강에서 만든 두 도우미 메서드입니다. 지금까지는 `Rq` 안의 `getActor`만 썼기 때문에 `private`이었습니다. 이제 다른 클래스(`CustomAuthenticationFilter`)에서 불러야 하므로 `public`으로 엽니다. 메서드 내용은 그대로입니다.
+
+**② `CustomAuthenticationFilter.java`**
+
+```java
+16  @Component
+17  @RequiredArgsConstructor
+18  public class CustomAuthenticationFilter extends OncePerRequestFilter {
+19      private final Rq rq;
+20
+21      @Override
+22      protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain) throws ServletException, IOException {
+23          logger.debug("Processing request for " + request.getRequestURI());
+24
+25          // API 요청이 아니라면 패스
+26          if (!request.getRequestURI().startsWith("/api/")) {
+27              filterChain.doFilter(request, response);
+28              return;
+29          }
+30
+31          // 인증, 인가가 필요없는 API 요청이라면 패스
+32          if (List.of("/api/v1/members/login", "/api/v1/members/logout", "/api/v1/members/join").contains(request.getRequestURI())) {
+33              filterChain.doFilter(request, response);
+34              return;
+35          }
+36
+37          String apiKey;
+38          String accessToken;
+39
+40          String headerAuthorization = rq.getHeader("Authorization", "");
+41
+42          if (!headerAuthorization.isBlank()) {
+43              if (!headerAuthorization.startsWith("Bearer "))
+44                  throw new ServiceException("401-2", "Authorization 헤더가 Bearer 형식이 아닙니다.");
+45
+46              String[] headerAuthorizationBits = headerAuthorization.split(" ", 3);
+47
+48              apiKey = headerAuthorizationBits[1];
+49              accessToken = headerAuthorizationBits.length == 3 ? headerAuthorizationBits[2] : "";
+50          } else {
+51              apiKey = rq.getCookieValue("apiKey", "");
+52              accessToken = rq.getCookieValue("accessToken", "");
+53          }
+54
+55          logger.debug("apiKey : " + apiKey);
+56          logger.debug("accessToken : " + accessToken);
+57
+58          filterChain.doFilter(request, response);
+59      }
+60  }
+```
+
+- **[16~19]** 필터는 `@Component`로 등록된 스프링 빈이므로 다른 빈을 주입받을 수 있습니다. `@RequiredArgsConstructor`가 `final` 필드 `rq`를 받는 생성자를 만들어 주고, 스프링이 그 생성자로 `Rq` 빈을 넣어 줍니다. 헤더·쿠키 읽기 코드를 다시 쓰지 않고 `Rq`의 메서드를 그대로 쓰려는 것입니다.
+- **[26~29]** URI가 `/api/`로 시작하지 않으면 인증할 대상이 아니므로 바로 다음 필터로 넘기고 `return`합니다. 107강 실험 2에서 본 것처럼 `doFilter`를 불러야 요청이 계속 진행되고, `return`이 있어야 아래 코드가 실행되지 않습니다. 이 "`doFilter` 후 `return`" 모양이 이 필터에서 계속 쓰는 패턴입니다.
+- **[32~35]** 로그인·로그아웃·회원가입은 로그인하기 전에 쓰는 API이므로 인증정보를 볼 필요가 없습니다. `List.of(...)`로 만든 목록에 현재 URI가 들어 있는지 `contains`로 확인해, 들어 있으면 통과시킵니다.
+- **[37~53]** 75강의 `Rq.getActor` 앞부분(헤더에서 `Bearer {apiKey} {accessToken}`을 쪼개거나, 헤더가 없으면 쿠키에서 꺼내기)과 같은 코드입니다. 차이는 `getHeader`, `getCookieValue` 앞에 `rq.`이 붙었다는 것뿐입니다.
+  - **[43~44]** 헤더가 `Bearer `로 시작하지 않으면 `ServiceException`을 던집니다. 필터에서 던진 이 예외는 아직 따로 처리하지 않습니다(112강에서 처리).
+- **[55~56]** 꺼낸 값을 `DEBUG` 로그로 확인합니다(106강).
+- **[58]** 인증정보를 꺼낸 뒤에도 요청은 그대로 통과시킵니다. 이번 강은 "값 얻기"까지입니다.
+
+| 경우 | 요청 | 필터의 동작 |
+|---|---|---|
+| API가 아닌 요청 | `GET /h2-console` 등 | 바로 통과 |
+| 인증이 필요 없는 API | `POST /api/v1/members/login` 등 3개 | 바로 통과 |
+| 그 밖의 API (헤더) | `Authorization: Bearer {apiKey} {accessToken}` | 두 값을 꺼내 로그 출력 후 통과 |
+| 그 밖의 API (쿠키) | `Cookie: apiKey=...; accessToken=...` | 두 값을 꺼내 로그 출력 후 통과 |
+| 헤더 형식이 틀림 | `Authorization: xxx` | `ServiceException("401-2", ...)` 발생 |
+
+**테스트 결과**: `./gradlew test` 37개 중 37개 실패
+
+- 실패: `ApiV1MemberControllerTest > 회원가입`
+- 실패: `ApiV1MemberControllerTest > 로그인`
+- 실패: `ApiV1MemberControllerTest > 내 정보`
+- 실패: `ApiV1MemberControllerTest > 내 정보, with apiKey Cookie`
+- 실패: `ApiV1MemberControllerTest > 로그아웃`
+- 실패: `ApiV1MemberControllerTest > 엑세스 토큰이 만료되었거나 유효하지 않다면 apiKey를 통해서 재발급`
+- 실패: `ApiV1PostControllerTest > 글 작성`
+- 실패: `ApiV1PostControllerTest > 글 수정`
+- 실패: `ApiV1PostControllerTest > 글 삭제`
+- 실패: `ApiV1PostControllerTest > 글 단건조회`
+- 실패: `ApiV1PostControllerTest > 글 다건조회`
+- 실패: `ApiV1PostControllerTest > 글 단건조회, 404`
+- 실패: `ApiV1PostControllerTest > 글 작성, without title`
+- 실패: `ApiV1PostControllerTest > 글 작성, without content`
+- 실패: `ApiV1PostControllerTest > 글 작성, with wrong json syntax`
+- 실패: `ApiV1PostControllerTest > 글 쓰기, without authorization header`
+- 실패: `ApiV1PostControllerTest > 글 쓰기, with wrong authorization header`
+- 실패: `ApiV1PostControllerTest > 글 수정, without permission`
+- 실패: `ApiV1PostControllerTest > 글 삭제, without permission`
+- 실패: `ApiV1PostControllerTest > 글 쓰기, with wrong apiKey, with valid accessToken`
+- 실패: `ApiV1PostControllerTest > 글 쓰기, with wrong apiKey cookie, with valid accessToken cookie`
+- 실패: `AuthTokenServiceTest > authTokenService 서비스가 존재한다.`
+- 실패: `AuthTokenServiceTest > jjwt 최신 방식으로 JWT 생성, {name="Paul", age=23}, 그리고 payload 추출`
+- 실패: `AuthTokenServiceTest > Ut.jwt.toString 를 통해서 JWT 생성, {name="Paul", age=23}, 그리고 jwt 유효성 체크, 그리고 payload 추출`
+- 실패: `AuthTokenServiceTest > authTokenService.genAccessToken(member); authTokenService.payload(accessToken);`
+- 실패: `ApiV1AdmPostControllerTest > count`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 단건조회`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 다건조회`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 삭제`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 수정`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 작성`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 수정, without permission`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 삭제, without permission`
+- 실패: `ApiV1AdmMemberControllerTest > 다건조회`
+- 실패: `ApiV1AdmMemberControllerTest > 단건조회`
+- 실패: `ApiV1AdmMemberControllerTest > 다건조회, without permission`
+- 실패: `ApiV1AdmMemberControllerTest > 단건조회, without permission`
