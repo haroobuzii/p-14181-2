@@ -140,6 +140,7 @@
 | `103` | 필터 실험을 되돌려 원래 상태로 복구 (107강) |
 | `104` | 필터에서 인증 불필요 요청 패스, apiKey·accessToken 추출 (108강) |
 | `105` | PasswordEncoder 빈을 AppConfig로 옮겨 순환참조 해결 (108강) |
+| `106` | apiKey와 accessToken이 둘 다 없으면 필터 통과 (110강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -8140,5 +8141,99 @@ console.log(`accessToken 교체 : ${accessToken}`);
 
 - **[35~38]** `SecurityConfig`에 있던 메서드를 그대로 옮겼습니다. `AppConfig`도 `@Configuration` 클래스이므로 `@Bean` 메서드가 돌려주는 객체가 스프링 빈으로 등록됩니다. `MemberService`는 타입(`PasswordEncoder`)으로 빈을 주입받으므로 코드 수정 없이 이 빈을 받습니다.
 - `AppConfig`는 `CustomAuthenticationFilter`에 의존하지 않습니다. 이제 의존 관계는 `customAuthenticationFilter → rq → memberService → appConfig`로 끝나고, 다시 필터로 돌아오는 고리가 없습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (37개)
+
+## 109강: 순환참조 오류 해설 (커밋 없음)
+
+108강 첫 커밋(104)에서 앱을 실행하면 다음 오류가 나며 시작되지 않습니다.
+
+```
+***************************
+APPLICATION FAILED TO START
+***************************
+
+Description:
+
+The dependencies of some of the beans in the application context form a cycle:
+
+┌─────┐
+|  customAuthenticationFilter defined in file [...\CustomAuthenticationFilter.class]
+↑     ↓
+|  rq defined in file [...\Rq.class]
+↑     ↓
+|  memberService defined in file [...\MemberService.class]
+↑     ↓
+|  securityConfig defined in file [...\SecurityConfig.class]
+└─────┘
+
+
+Action:
+
+Relying upon circular references is discouraged and they are prohibited by default. Update your application to remove the dependency cycle between beans. As a last resort, it may be possible to break the cycle automatically by setting spring.main.allow-circular-references to true.
+```
+
+**오류 내용 풀이**
+
+1. `customAuthenticationFilter` 빈을 만들려고 합니다.
+2. `customAuthenticationFilter`는 `rq` 빈이 필요해서(108강에서 추가한 `private final Rq rq`) `rq` 빈을 만들려고 합니다.
+3. `rq`를 만들려면 `memberService` 빈이 필요합니다(`Rq`의 `private final MemberService memberService`).
+4. `memberService`를 만들려면 `PasswordEncoder` 빈이 필요한데(104강), 그 빈은 `securityConfig` 안의 `@Bean` 메서드가 만듭니다. 그래서 `securityConfig` 빈을 먼저 만들려고 합니다.
+5. 그런데 `securityConfig`는 생성자로 `customAuthenticationFilter`를 받으므로(105강) 다시 1번이 필요해집니다.
+
+즉 `customAuthenticationFilter → rq → memberService → securityConfig → customAuthenticationFilter` 순으로 꼬리에 꼬리를 물어, 스프링이 "순환참조가 감지되어 빈을 생성할 수 없다"는 오류를 냅니다.
+
+- 모든 의존성을 `@RequiredArgsConstructor`가 만든 **생성자**로 받고 있으므로, 상대 빈이 완성되어야 내 빈을 만들 수 있습니다. 서로가 서로를 먼저 요구하니 어느 쪽도 먼저 만들 수 없습니다.
+- 오류 메시지의 `Action`은 의존 관계를 고치라고 권합니다. `spring.main.allow-circular-references`를 `true`로 두는 방법은 "최후의 수단"이라고 적혀 있습니다.
+- 108강 두 번째 커밋(105)은 고리 중 한 곳인 `memberService → securityConfig`를 끊습니다. `PasswordEncoder` 빈을 `SecurityConfig`가 아닌 `AppConfig`에서 만들면 `memberService`는 더 이상 `securityConfig`를 필요로 하지 않습니다.
+
+## 110강: `CustomAuthenticationFilter`는 로그인 안 한 요청도 허용해야 한다
+
+`CustomAuthenticationFilter`는 들어오는 **모든 요청**을 한 번씩 검사합니다. 그런데 어떤 요청은 로그인하지 않은 사람도 쓸 수 있어야 합니다. 예를 들어 회원가입, 로그인, 공지사항 보기 같은 기능입니다. 필터가 "로그인한 사람만 통과"시키면 로그인 안 한 사람은 아무것도 할 수 없게 됩니다.
+
+그래서 이 필터는 **"이 사람이 로그인했는지"만 확인하고, 로그인하지 않았어도 막지 않고 다음 단계로 넘깁니다.** "이 요청은 로그인이 필요하다"는 판단은 스프링 시큐리티의 다른 설정(`@PreAuthorize`, 설정 파일 등)이 맡습니다. 강의 노트의 비유로는 "필터는 모든 사람의 신분증을 확인만 하고, 입장 여부는 다른 경비원이 결정한다"입니다.
+
+이번 강에서는 apiKey와 엑세스 토큰이 **둘 다 없으면** 바로 통과시키는 분기를 넣습니다.
+
+### 커밋 106: apiKey와 accessToken이 둘 다 없으면 필터 통과 (110강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/security/CustomAuthenticationFilter.java` | apiKey·엑세스 토큰이 있는지 나타내는 변수 두 개를 만들고, 둘 다 없으면 바로 다음 필터로 넘기는 분기 추가 |
+
+로그인하지 않은 요청(인증정보가 하나도 없는 요청)을 필터가 막지 않고 통과시키도록 분명히 해 둡니다. 분기 뒤에도 아직 `doFilter`만 있으므로 지금은 동작이 이전과 같고, 111강에서 이 분기 아래에 인증 코드를 채웁니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 106 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `CustomAuthenticationFilter.java`**
+
+```java
+55          logger.debug("apiKey : " + apiKey);
+56          logger.debug("accessToken : " + accessToken);
+57
+58          boolean isApiKeyExists = !apiKey.isBlank();
+59          boolean isAccessTokenExists = !accessToken.isBlank();
+60
+61          if (!isApiKeyExists && !isAccessTokenExists) {
+62              filterChain.doFilter(request, response);
+63              return;
+64          }
+65
+66          filterChain.doFilter(request, response);
+67      }
+```
+
+- **[58~59]** 108강에서 헤더나 쿠키에서 꺼낸 값은, 없을 때 빈 문자열(`""`)입니다. `isBlank()`는 빈 문자열이나 공백뿐인 문자열이면 `true`이므로, 앞에 `!`를 붙이면 "값이 있다"가 됩니다. 조건을 이름 있는 `boolean` 변수로 빼 두면 아래 `if`문이 읽기 쉬워지고, 111강에서 같은 조건을 다시 쓸 때도 편합니다.
+- **[61~64]** apiKey도 없고 엑세스 토큰도 없으면 로그인하지 않은 요청입니다. 110강에서 본 것처럼 이 필터는 "신분증 확인"만 하는 곳이므로 거절하지 않고 그대로 통과시킵니다. 로그인이 필요한 API라면 그 판단은 다른 곳(지금은 `Rq.getActor`의 `401-1`)이 합니다.
+- **[66]** 인증정보가 있는 경우입니다. 지금은 아무 처리 없이 통과시키며, 111강에서 이 줄 앞에 인증 코드가 들어갑니다.
+
+| 경우 | 요청 | 필터의 동작 |
+|---|---|---|
+| 인증정보 없음 | `Authorization` 헤더도, `apiKey`·`accessToken` 쿠키도 없음 | [61~64]에서 통과 |
+| 인증정보 있음 | apiKey나 엑세스 토큰 중 하나 이상 | [66]에서 통과 (111강에서 인증 추가) |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (37개)
