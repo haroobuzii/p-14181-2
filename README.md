@@ -131,6 +131,7 @@
 | `094` | 스프링 시큐리티 의존성 추가 (96강) |
 | `095` | SecurityConfig 추가, 모든 요청 허용과 CSRF 비활성화 (97강) |
 | `096` | PasswordEncoder로 비밀번호 암호화 저장과 비교 (104강) |
+| `097` | 요청 URI를 출력하는 CustomAuthenticationFilter 추가 (105강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -7600,5 +7601,49 @@ console.log(`accessToken 교체 : ${accessToken}`);
 - **[87~90]** 예전의 `if (!member.getPassword().equals(reqBody.password())) throw ...` 두 줄이 `checkPassword` 호출로 바뀌었습니다. 비밀번호가 틀리면 그 안에서 예외가 나므로 [92] 이후(토큰 발급, 쿠키 생성)로 넘어가지 않습니다. 컨트롤러는 "비밀번호를 어떻게 비교하는지" 몰라도 되게 되었습니다.
 
 **참고.** 개발 모드 DB는 파일(`application-dev.yaml`의 `jdbc:h2:./db_dev`)이고, `BaseInitData.work1`은 회원이 이미 있으면 샘플 회원을 만들지 않습니다. 따라서 이 커밋 전에 만들어진 `db_dev`가 남아 있으면 샘플 회원의 비밀번호가 원문 그대로여서 `matches`가 실패합니다. 개발 서버에서 로그인하려면 `db_dev` 파일을 지우고 다시 실행해 샘플 회원을 새로 만들어야 합니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (37개)
+
+## 105강: `UsernamePasswordAuthenticationFilter` 전에 작동하는 커스텀 필터 추가
+
+102강에서 정한 계획을 실행에 옮깁니다. 시큐리티가 최종적으로 인증 여부를 평가하는 `UsernamePasswordAuthenticationFilter`보다 **먼저** 작동하는 우리 필터 `CustomAuthenticationFilter`를 만듭니다. 이 필터에서 나중에 apiKey·엑세스 토큰을 시큐리티가 이해하는 형태로 바꿔 줄 예정이지만, 이번 강에서는 아직 그 작업은 하지 않고 **필터가 원하는 타이밍에 실제로 실행되는지**만 로그로 확인합니다.
+
+105강은 커밋 네 개입니다. 요청 URI를 출력하는 필터를 만들고(097), `SecurityConfig`에서 `UsernamePasswordAuthenticationFilter` 바로 앞에 끼워 넣습니다(098). 이어서 `System.out.println`을 `logger.debug`로 바꾸는데, 로그 레벨이 맞지 않아 출력되지 않으므로(099) `com.back` 패키지의 로그 레벨을 `DEBUG`로 낮춥니다(100).
+
+### 커밋 097: 요청 URI를 출력하는 `CustomAuthenticationFilter` 추가 (105강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/security/CustomAuthenticationFilter.java` | 새 파일. `OncePerRequestFilter`를 상속해 요청 URI를 콘솔에 출력하고 다음 필터로 넘기는 필터 |
+
+앞으로 인증 정보를 변환할 우리 필터의 뼈대입니다. 지금은 요청이 지나갈 때 URI를 한 줄 출력하는 것 말고는 아무것도 하지 않습니다. 시큐리티 필터 체인 안의 위치는 다음 커밋(098)에서 지정합니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 097 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `CustomAuthenticationFilter.java`**
+
+```java
+13  @Component
+14  @RequiredArgsConstructor
+15  public class CustomAuthenticationFilter extends OncePerRequestFilter {
+16      @Override
+17      protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain) throws ServletException, IOException {
+18          System.out.println("CustomAuthenticationFilter: Processing request for " + request.getRequestURI());
+19
+20          filterChain.doFilter(request, response);
+21      }
+22  }
+```
+
+- **[13]** `@Component`로 이 필터를 스프링 빈으로 등록합니다. 다음 커밋에서 `SecurityConfig`가 이 빈을 주입받아 필터 체인에 넣습니다.
+- **[14]** `final` 필드가 아직 없으므로 지금은 하는 일이 없습니다.
+- **[15]** `OncePerRequestFilter`는 스프링이 제공하는 필터의 기반 클래스로, 이름 그대로 **한 요청에 한 번만** 실행되는 것을 보장합니다. 이 클래스를 상속하면 `doFilterInternal` 하나만 구현하면 됩니다.
+- **[17]** 필터의 본체입니다. 요청(`request`), 응답(`response`)과 함께 **나머지 필터들의 줄**인 `filterChain`을 받습니다. 100강에서 본 것처럼 필터는 액션 메서드보다 먼저 요청을 가로채므로, 이 시점에는 아직 컨트롤러가 실행되지 않았습니다.
+- **[18]** 필터가 실행되었는지 확인하려고 요청 URI(예: `/api/v1/adm/posts/count`)를 콘솔에 출력합니다. 다음 커밋들에서 로거로 바꿉니다.
+- **[20]** `filterChain.doFilter(request, response)`는 "내 일은 끝났으니 **다음 필터로 넘겨라**"입니다. 이 줄이 없으면 요청이 여기서 멈춰 컨트롤러까지 가지 못합니다. 나중에 이 줄 앞에서 인증 정보를 준비해 두면, 뒤따르는 시큐리티 필터와 컨트롤러가 그것을 쓰게 됩니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (37개)
