@@ -125,6 +125,7 @@
 | `089` | 관리자 회원 조회 테스트에 권한 없음 케이스 추가 (93강) |
 | `090` | Member.isAdmin 추가, 관리자용 회원 조회에 권한 체크 (93강) |
 | `091` | 관리자용 글 컨트롤러 뼈대와 글 수 조회 테스트 추가 (94강) |
+| `092` | 관리자용 글 수 조회 GET /api/v1/adm/posts/count 구현 (94강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -7044,3 +7045,49 @@ console.log(`accessToken 교체 : ${accessToken}`);
 **테스트 결과**: `./gradlew test` 37개 중 1개 실패
 
 - 실패: `ApiV1AdmPostControllerTest > count`
+
+### 커밋 092: 관리자용 글 수 조회 `GET /api/v1/adm/posts/count` 구현 (94강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/post/post/controller/ApiV1AdmPostController.java` | `PostService` 주입, 응답 본문 `AdmPostCountResBody`와 `count` 메서드 추가 |
+
+091에서 추가한 글 수 조회 테스트를 통과시키는 구현입니다. 아직 관리자 체크는 없어서 누구나 호출할 수 있습니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 092 커밋(원본 태그 094-2) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1AdmPostController.java`**
+
+```java
+17  public class ApiV1AdmPostController {
+18      private final PostService postService;
+19
+20
+21      public record AdmPostCountResBody(
+22              long all
+23      ) {
+24      }
+25
+26      @GetMapping("/count")
+27      @Transactional(readOnly = true)
+28      public AdmPostCountResBody count() {
+29          return new AdmPostCountResBody(
+30                  postService.count()
+31          );
+32      }
+33  }
+```
+
+- **[18]** `PostService`를 주입받습니다. `final` 필드가 생겨서 `@RequiredArgsConstructor`가 이 필드를 받는 생성자를 만들어 줍니다.
+- **[21~24]** 응답 본문용 `record`입니다. 로그인 응답의 `MemberLoginResBody`처럼 컨트롤러 안에 둡니다. 필드가 `all` 하나라서 JSON은 `{"all": 글 수}`가 됩니다. `PostService.count()`가 `long`을 돌려주므로 타입도 `long`입니다.- **[26]** 클래스 주소와 합쳐 `GET /api/v1/adm/posts/count`입니다.
+- **[28~31]** 전체 글 수를 세어 `AdmPostCountResBody`에 담아 돌려줍니다. 90강 이후의 관리자용 API처럼 `RsData` 없이 응답 객체를 그대로 반환하므로 상태 코드는 200입니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 누구나 | `GET /api/v1/adm/posts/count` | 200, `{"all": <전체 글 수>}` |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (37개)
