@@ -112,6 +112,7 @@
 | `076` | getActor가 토큰의 name 사용, 글 작성은 getActor만 사용 (86강) |
 | `077` | 내 정보 API는 findById로 최신 회원 정보 조회 (87강) |
 | `078` | 유효하지 않은 엑세스 토큰 재발급 테스트 추가 (88강) |
+| `079` | 유효하지 않은 엑세스 토큰을 apiKey로 재발급 (88강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -6174,3 +6175,88 @@ console.log(`accessToken 교체 : ${accessToken}`);
 **테스트 결과**: `./gradlew test` 32개 중 1개 실패
 
 - 실패: `ApiV1MemberControllerTest > 엑세스 토큰이 만료되었거나 유효하지 않다면 apiKey를 통해서 재발급`
+
+### 커밋 079: 엑세스 토큰이 유효하지 않으면 `getActor`가 새로 발급해 쿠키·헤더로 전달 (88강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/rq/Rq.java` | `getActor`가 엑세스 토큰의 존재·유효 여부를 기억해 두었다가, 왔는데 유효하지 않았으면 새 엑세스 토큰을 만들어 `accessToken` 쿠키와 `Authorization` 응답 헤더에 넣음. 응답 헤더를 쓰는 `setHeader` 추가 |
+
+078의 `t7`을 통과시킵니다. 이제 엑세스 토큰이 만료되거나 위조되어도, apiKey가 맞으면 그 요청은 성공하고 응답에 새 엑세스 토큰이 실려 나갑니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 079 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Rq.java`**
+
+```java
+ 45          Member member = null;
+ 46          boolean isAccessTokenExists = !accessToken.isBlank();
+ 47          boolean isAccessTokenValid = false;
+ 48
+ 49          if (isAccessTokenExists) {
+ 50              Map<String, Object> payload = memberService.payload(accessToken);
+ 51
+ 52              if (payload != null) {
+ 53                  int id = (int) payload.get("id");
+ 54                  String username = (String) payload.get("username");
+ 55                  String name = (String) payload.get("name");
+ 56
+ 57                  member = new Member(id, username, name);
+ 58
+ 59                  isAccessTokenValid = true;
+ 60              }
+ 61          }
+ 62
+ 63          if (member == null) {
+ 64              member = memberService
+ 65                      .findByApiKey(apiKey)
+ 66                      .orElseThrow(() -> new ServiceException("401-3", "API 키가 유효하지 않습니다."));
+ 67          }
+ 68
+ 69          if (isAccessTokenExists && !isAccessTokenValid) {
+ 70              String actorAccessToken = memberService.genAccessToken(member);
+ 71
+ 72              setCookie("accessToken", actorAccessToken);
+ 73              setHeader("Authorization", actorAccessToken);
+ 74          }
+ 75
+ 76          return member;
+ 77      }
+...
+ 86      private void setHeader(String name, String value) {
+ 87          if (value == null) value = "";
+ 88
+ 89          if (value.isBlank()) {
+ 90              resp.setHeader(name, "");
+ 91          } else {
+ 92              resp.setHeader(name, value);
+ 93          }
+ 94      }
+```
+
+- **[46~47]** 엑세스 토큰에 대한 두 가지 사실을 변수로 기억해 둡니다.
+  - `isAccessTokenExists`: 요청에 엑세스 토큰이 **왔는지**. 75강의 `if (!accessToken.isBlank())` 조건에 이름을 붙인 것입니다.
+  - `isAccessTokenValid`: 그 토큰이 **유효했는지**. 처음에는 `false`이고, 서명 검증에 성공했을 때만 **[59]** 에서 `true`가 됩니다.
+  - 이렇게 따로 두는 이유는 **[69]** 에서 "왔는데 유효하지 않았다"를 판단해야 하기 때문입니다. `member == null`만으로는 엑세스 토큰이 아예 없었던 것인지, 있었는데 실패한 것인지 구분할 수 없습니다.
+- **[49~61]** 토큰으로 `Member`를 만드는 부분은 076과 같고, 성공 표시 **[59]** 만 더해졌습니다.
+- **[63~67]** apiKey로 대체하는 부분은 그대로입니다. apiKey도 틀리면 여기서 `401-3` 예외가 나므로 아래 재발급까지 오지 않습니다. 즉 **새 토큰은 apiKey가 맞을 때만** 발급됩니다. 78강에서 말한 "리프레시 토큰으로 엑세스 토큰을 다시 받는다"가 바로 이 흐름입니다.
+- **[69~74]** **재발급.**
+  - **[69]** 엑세스 토큰이 **왔는데 유효하지 않았을 때만** 발급합니다. apiKey만 보낸 요청(엑세스 토큰을 쓰지 않는 클라이언트)에는 새 토큰을 만들어 주지 않습니다.
+  - **[70]** apiKey로 찾은 회원으로 68강의 `memberService.genAccessToken`을 불러 새 토큰을 만듭니다. 86강 이후이므로 `id`, `username`, `name`이 들어갑니다.
+  - **[72]** 74강에서 로그인할 때 쓰던 `setCookie`로 `accessToken` 쿠키를 새 값으로 덮어씁니다. `path=/`, `HttpOnly`도 그대로 붙습니다. 브라우저는 다음 요청부터 새 쿠키를 자동으로 보냅니다.
+  - **[73]** 같은 토큰을 응답 헤더 `Authorization`에도 넣습니다. 헤더로 토큰을 보내는 클라이언트(Postman, 88강의 프론트 예시)는 이 값을 읽어 자기 쪽 엑세스 토큰을 교체합니다. 값에는 `Bearer `를 붙이지 않고 토큰만 넣습니다.
+- **[86~94]** 응답 헤더를 설정하는 도우미입니다. `HttpServletResponse.setHeader(이름, 값)`은 같은 이름의 헤더가 있으면 덮어씁니다. `setCookie`(`public`)와 달리 `private`이라 `Rq` 안에서만 씁니다.
+  - `null`이면 빈 문자열로 바꾼 뒤, 비어 있으면 `""`을, 아니면 그 값을 넣습니다. 결과적으로 두 갈래 모두 `value`를 그대로 넣는 것과 같아서 `if`가 사실상 하는 일은 없습니다. 강의 원본 그대로입니다. `setCookie`의 "값이 비면 삭제" 구조를 본떠 만든 모양입니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| apiKey만 | `Authorization: Bearer {apiKey}` | apiKey로 인증, 재발급 없음 |
+| apiKey + 유효한 엑세스 토큰 | `Authorization: Bearer {apiKey} {accessToken}` | 토큰으로 인증, 재발급 없음 |
+| apiKey + 만료·위조된 엑세스 토큰 | `Authorization: Bearer {apiKey} {잘못된 토큰}` | apiKey로 인증, 응답 헤더 `Authorization: {새 토큰}`, `Set-Cookie: accessToken={새 토큰}; Path=/; HttpOnly` |
+| 틀린 apiKey + 만료·위조된 엑세스 토큰 | `Authorization: Bearer {틀린 apiKey} {잘못된 토큰}` | `401-3` API 키가 유효하지 않습니다. (재발급 없음) |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (32개)
