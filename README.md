@@ -24,6 +24,7 @@
 | Gradle | 9.8.2 | 9.9.3 |
 | springdoc-openapi | 3.2.0 | 3.2.1 |
 | jjwt | 0.13.0 | 0.13.0 |
+| Spring Security | 7.2.0 (스프링부트가 관리) | 7.2.0 (스프링부트가 관리) |
 
 ## 진행 방식
 
@@ -127,6 +128,7 @@
 | `091` | 관리자용 글 컨트롤러 뼈대와 글 수 조회 테스트 추가 (94강) |
 | `092` | 관리자용 글 수 조회 GET /api/v1/adm/posts/count 구현 (94강) |
 | `093` | 관리자용 글 수 조회에 관리자 권한 체크 추가 (94강) |
+| `094` | 스프링 시큐리티 의존성 추가 (96강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -7167,3 +7169,128 @@ console.log(`accessToken 교체 : ${accessToken}`);
 | 로그인 안 함 | `GET /api/v1/adm/posts/count`, 헤더·쿠키 없음 | 401, `{"resultCode":"401-1","msg":"로그인 후 이용해주세요."}` |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (37개)
+
+## 95강: 입구컷은 초반에 할수록 이후 로직이 간결해진다 (커밋 없음)
+
+코드는 바꾸지 않습니다. 강의 노트에는 제목만 있습니다. 제목이 말하는 "입구컷"은 요청을 처리할 자격이 없는 경우를 **로직의 맨 앞에서 걸러 내고 끝내는 것**입니다.
+
+94강에서 만든 관리자용 글 통계 API(`ApiV1AdmPostController.count`)가 바로 이 모양입니다.
+
+```java
+33          Member actor = rq.getActor();
+34
+35          if (!actor.isAdmin())
+36              throw new ServiceException("403-1", "권한이 없습니다.");
+37
+38          return new AdmPostCountResBody(
+39                  postService.count()
+40          );
+```
+
+(094-3 커밋 시점 `ApiV1AdmPostController.java`의 33~40줄)
+
+- **[33]** 로그인하지 않았으면 `rq.getActor()` 안에서 이미 401 예외가 나서 여기서 멈춥니다.
+- **[35~36]** 관리자가 아니면 403 예외로 멈춥니다.
+- **[38~40]** 이 두 관문을 통과한 요청만 남으므로, 본래 하려던 일(글 개수 세기)은 "로그인했나?", "관리자인가?"를 다시 신경 쓰지 않고 한 줄로 끝납니다.
+
+입구에서 걸러 낼수록 뒤쪽 코드는 "이미 자격이 확인된 요청"만 다루면 되므로 간결해집니다. 99~100강에서는 이 입구컷을 액션 메서드 안이 아니라 **액션 메서드가 실행되기도 전**, 즉 스프링 시큐리티로 옮기는 그림을 봅니다.
+
+## 96강: 스프링 시큐리티 의존성 추가, 시큐리티는 우리 인증을 모르고 독단적으로 작동한다
+
+지금까지 인증(누구인가)과 인가(무엇을 할 수 있는가)는 전부 우리가 직접 했습니다. `Rq.getActor()`로 요청한 회원을 찾고, 컨트롤러에서 `if`문으로 작성자인지·관리자인지 확인했습니다. 이번 강부터 **스프링 시큐리티**를 도입합니다.
+
+**스프링 시큐리티란**
+
+- 웹사이트에서 누가 로그인했는지 확인하고, 그 사람이 어떤 기능을 쓸 수 있는지 정해 주는 프레임워크입니다.
+- 예를 들어 선생님만 볼 수 있는 페이지가 있다면, 학생이 들어오지 못하게 막아 줍니다.
+- 인증·권한 체크를 직접 하지 않아도 시큐리티가 대신 해 주므로 개발이 쉬워집니다. 물론 인증을 시큐리티 방식이 아닌 **우리 방식으로 커스터마이즈**할 수도 있고, JWT를 쓰면 보통 그렇게 합니다. 이 강의도 그 길로 갑니다.
+
+**직접 구현 vs 스프링 시큐리티**
+
+| 구분 | 직접 인증/인가 구현 | 스프링 시큐리티 사용(선언적) |
+|---|---|---|
+| 인증/인가 방식 | 코드 안에서 직접 처리 | 어노테이션, 설정 파일 등으로 선언 |
+| 인터셉터/필터 사용 | 사용하지 않음(컨트롤러에서 직접) | 필터/인터셉터 기반으로 동작 |
+| 권한 체크 위치 | 각 API/컨트롤러에서 `if`문 등으로 | 어노테이션(`@PreAuthorize` 등) 혹은 설정 파일 |
+| 유지보수/확장성 | 변경 시 여러 곳 수정 필요 | 설정/어노테이션만 변경하면 됨 |
+| 표준화/일관성 | 개발자마다 다를 수 있음 | 프레임워크가 일관성 보장 |
+| 학습 곡선 | 쉽고 직관적이나 복잡해질 수 있음 | 초반 진입장벽이 있으나 강력함 |
+
+**아무 설정도 하지 않은 시큐리티의 기본 동작.** 의존성만 추가하고 설정을 하나도 하지 않으면 시큐리티는 디폴트 세팅으로 작동합니다.
+
+- 시큐리티는 자체적인 사용자(강의 표현으로 "user 테이블")를 가지고 있습니다. 나중에 설정을 통해 이것은 쓰지 않게 해야 합니다.
+- **로그인한 사용자만** 사이트의 모든 기능을 쓸 수 있습니다. 로그인하지 않은 사람이 어떤 요청을 하든 "먼저 로그인부터 해!"라고 막습니다.
+- 쉽게 말해 "로그인 안 한 사람은 아무것도 못 하게 문을 잠가 주는 경비원"입니다.
+
+문제는 이 경비원이 **우리의 인증 방식(apiKey, 엑세스 토큰)을 전혀 모른다**는 점입니다. 우리 API는 `Authorization` 헤더나 쿠키로 로그인 상태를 알리지만, 시큐리티는 그것을 로그인으로 인정하지 않습니다. 그래서 의존성을 넣는 순간 시큐리티가 **독단적으로** 요청을 막습니다. 97강에서 설정을 추가해 일단 모든 요청을 허용하고, 99강부터 시큐리티가 우리 인증을 이해하게 만드는 작업을 시작합니다.
+
+### 커밋 094: `spring-boot-starter-security` 의존성 추가 (96강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `build.gradle.kts` | `spring-boot-starter-security`(구현용)와 `spring-boot-starter-security-test`(테스트용) 의존성 추가 |
+
+의존성 두 줄만 추가하고 설정 코드는 하나도 없습니다. 그래서 96강에서 본 대로 시큐리티가 **디폴트 세팅**으로 작동합니다. 시큐리티는 우리 apiKey·엑세스 토큰을 로그인으로 인정하지 않으므로, 이 커밋 시점에는 시큐리티가 우리 API 요청을 막습니다. 이 상태를 97강의 `SecurityConfig`로 풉니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 094 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `build.gradle.kts`**
+
+```kotlin
+21  dependencies {
+22  	implementation("org.springframework.boot:spring-boot-h2console")
+23  	implementation("org.springframework.boot:spring-boot-starter-data-jpa")
+24  	implementation("org.springframework.boot:spring-boot-starter-validation")
+25  	implementation("org.springframework.boot:spring-boot-starter-webmvc")
+26  	implementation("org.springframework.boot:spring-boot-starter-security")
+27  	implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:3.2.1")
+...
+35  	testImplementation("org.springframework.boot:spring-boot-starter-data-jpa-test")
+36  	testImplementation("org.springframework.boot:spring-boot-starter-validation-test")
+37  	testImplementation("org.springframework.boot:spring-boot-starter-webmvc-test")
+38  	testImplementation("org.springframework.boot:spring-boot-starter-security-test")
+```
+
+- **[26]** 스프링 시큐리티 스타터입니다. 다른 스타터처럼 버전을 적지 않았는데, 스프링부트 4.2.0이 버전을 관리하기 때문입니다. 이 한 줄만으로 스프링부트가 시큐리티를 자동 설정해서, 별도 설정이 없어도 96강에서 설명한 기본 동작(로그인하지 않은 요청은 모두 막기)이 켜집니다.
+- **[27]** springdoc 줄은 바뀌지 않았습니다. 이 레포는 강의(3.2.0)보다 최신인 3.2.1을 씁니다.
+- **[38]** 테스트용 시큐리티 스타터입니다. 이 레포의 다른 스타터들(`...-data-jpa-test`, `...-webmvc-test`)과 같은 짝 구성입니다.
+
+**테스트 결과**: `./gradlew test` 37개 중 33개 실패
+
+- 실패: `ApiV1MemberControllerTest > 회원가입`
+- 실패: `ApiV1MemberControllerTest > 로그인`
+- 실패: `ApiV1MemberControllerTest > 내 정보`
+- 실패: `ApiV1MemberControllerTest > 내 정보, with apiKey Cookie`
+- 실패: `ApiV1MemberControllerTest > 로그아웃`
+- 실패: `ApiV1MemberControllerTest > 엑세스 토큰이 만료되었거나 유효하지 않다면 apiKey를 통해서 재발급`
+- 실패: `ApiV1PostControllerTest > 글 작성`
+- 실패: `ApiV1PostControllerTest > 글 수정`
+- 실패: `ApiV1PostControllerTest > 글 삭제`
+- 실패: `ApiV1PostControllerTest > 글 단건조회`
+- 실패: `ApiV1PostControllerTest > 글 다건조회`
+- 실패: `ApiV1PostControllerTest > 글 단건조회, 404`
+- 실패: `ApiV1PostControllerTest > 글 작성, without title`
+- 실패: `ApiV1PostControllerTest > 글 작성, without content`
+- 실패: `ApiV1PostControllerTest > 글 작성, with wrong json syntax`
+- 실패: `ApiV1PostControllerTest > 글 쓰기, without authorization header`
+- 실패: `ApiV1PostControllerTest > 글 쓰기, with wrong authorization header`
+- 실패: `ApiV1PostControllerTest > 글 수정, without permission`
+- 실패: `ApiV1PostControllerTest > 글 삭제, without permission`
+- 실패: `ApiV1PostControllerTest > 글 쓰기, with wrong apiKey, with valid accessToken`
+- 실패: `ApiV1PostControllerTest > 글 쓰기, with wrong apiKey cookie, with valid accessToken cookie`
+- 실패: `ApiV1AdmPostControllerTest > count`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 단건조회`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 다건조회`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 삭제`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 수정`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 작성`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 수정, without permission`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 삭제, without permission`
+- 실패: `ApiV1AdmMemberControllerTest > 다건조회`
+- 실패: `ApiV1AdmMemberControllerTest > 단건조회`
+- 실패: `ApiV1AdmMemberControllerTest > 다건조회, without permission`
+- 실패: `ApiV1AdmMemberControllerTest > 단건조회, without permission`
