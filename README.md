@@ -110,6 +110,7 @@
 | `074` | 엑세스 토큰 payload의 name 검사 테스트 추가 (86강) |
 | `075` | AuthTokenService가 엑세스 토큰에 name 추가 (86강) |
 | `076` | getActor가 토큰의 name 사용, 글 작성은 getActor만 사용 (86강) |
+| `077` | 내 정보 API는 findById로 최신 회원 정보 조회 (87강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -6011,5 +6012,49 @@ JWT를 "만들기만 하고 출력해 보던" 테스트를 "만들고, 검증하
 |---|---|---|
 | apiKey만 | `Authorization: Bearer {apiKey}` | `getActor`의 `findByApiKey` 1번 |
 | apiKey + 유효한 엑세스 토큰 | `Authorization: Bearer {apiKey} {accessToken}` | 없음 (073에서는 `findById` 1번) |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (31개)
+
+## 87강: 내 정보 조회처럼 최신성이 중요하면 JWT에 기대지 말고 DB를 조회
+
+엑세스 토큰 안의 정보는 **토큰을 발급한 순간의 값**입니다. 발급 뒤에 회원이 이름을 바꾸더라도 토큰이 만료될 때까지는 옛 이름이 그대로 들어 있습니다. 글 작성 응답의 작성자 이름 정도라면 이 정도 차이는 감수할 수 있지만(86강), **"내 정보 조회"처럼 지금 이 순간의 정확한 정보를 보여 줘야 하는 API**에서는 JWT에 의존하면 안 되고 DB 조회가 필수입니다.
+
+게다가 86강 이후 엑세스 토큰으로 만든 `Member`에는 `id`, `username`, `name`만 있습니다. 내 정보 API가 돌려주는 `MemberDto`에는 `createDate`, `modifyDate`도 들어가는데, 이 값들은 토큰에 없으므로 비게 됩니다. 이 강에서는 내 정보 API에서 `getActor`로 얻은 `id`로 DB에서 회원을 다시 조회합니다.
+
+### 커밋 077: 내 정보 API는 `findById`로 최신 회원 정보 조회 (87강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/controller/ApiV1MemberController.java` | `me`에서 `rq.getActor()`의 `id`로 `memberService.findById`를 불러 DB의 최신 회원 정보로 응답 |
+
+엑세스 토큰으로 내 정보를 요청해도 `name`, `createDate`, `modifyDate`가 DB의 현재 값으로 채워집니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 077 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1MemberController.java`**
+
+```java
+118      @GetMapping("/me")
+119      @Transactional(readOnly = true)
+120      public RsData<MemberDto> me() {
+121          Member actor = memberService.findById(rq.getActor().getId()).get();
+122
+123          return new RsData<>(
+124                  "200-1",
+125                  "%s님의 정보입니다.".formatted(actor.getName()),
+126                  new MemberDto(actor)
+127          );
+128      }
+```
+
+- **[121]** 073 커밋(85강)의 글 작성과 같은 모양입니다. `rq.getActor()`로 인증하고, 그 `id`로 DB에서 회원 엔티티를 다시 읽습니다.
+  - 이 컨트롤러에는 회원가입·로그인에 쓰던 `MemberService`가 이미 주입되어 있으므로 필드를 추가할 필요는 없습니다.
+  - 글 작성과 달리 여기서는 86강 이후에도 이 조회를 되돌리지 않습니다. 87강 제목대로 **최신성이 보장되어야 하는 API**이기 때문입니다.
+- **[125~126]** 메시지의 이름과 `MemberDto`의 `id`, `createDate`, `modifyDate`, `name`이 모두 DB에서 읽은 값입니다.
+- **[119]** `@Transactional(readOnly = true)`는 그대로입니다. 조회만 하므로 읽기 전용 트랜잭션 안에서 `findById`가 실행됩니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (31개)
