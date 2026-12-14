@@ -118,6 +118,7 @@
 | `082` | 관리자용 회원 다건조회 GET /api/v1/adm/members 구현 (90강) |
 | `083` | username을 더한 MemberWithUsernameDto 추가 (90강) |
 | `084` | 관리자용 회원 다건조회 테스트 추가 (90강) |
+| `085` | 내 정보 테스트를 간소화된 응답 양식으로 변경 (91강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -6548,3 +6549,73 @@ console.log(`accessToken 교체 : ${accessToken}`);
   - **[56]** 083에서 추가한 `username`까지 확인합니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (33개)
+
+## 91강: 내 정보 API 응답을 간소화하고 `username` 추가
+
+40강에서 만든 내 정보 API(`GET /api/v1/members/me`)는 지금까지 `RsData`로 감싼 응답(`resultCode`, `msg`, `data`)을 돌려줬습니다. 90강의 관리자용 회원 조회처럼, 이 API도 **회원 정보 자체만** 돌려주도록 양식을 간소화합니다. 그리고 90강에서 만든 `MemberWithUsernameDto`를 써서 응답에 `username`을 추가합니다. 내 정보는 본인만 보는 정보이므로 로그인 아이디가 들어가도 됩니다.
+
+| | 40강~90강 | 91강 |
+|---|---|---|
+| 응답 본문 | `{"resultCode":"200-1","msg":"유저1님의 정보입니다.","data":{"id":...,"createDate":...,"modifyDate":...,"name":"유저1"}}` | `{"id":...,"createDate":...,"modifyDate":...,"username":"user1","name":"유저1"}` |
+| 반환 타입 | `RsData<MemberDto>` | `MemberWithUsernameDto` |
+
+회원을 DB에서 다시 조회하는 부분(87강)은 그대로입니다. 테스트를 먼저 새 양식으로 바꾸고(085), 구현합니다(086).
+
+### 커밋 085: 내 정보 테스트를 간소화된 응답 양식으로 변경 (91강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/member/member/controller/ApiV1MemberControllerTest.java` | 내 정보 테스트 `t3`(헤더), `t4`(쿠키)의 기대값을 `RsData` 양식에서 회원 정보만 있는 양식으로 바꾸고 `username` 검사 추가 |
+
+**이 커밋에서 `t3`, `t4`는 실패하는 것이 정상입니다.** 컨트롤러는 아직 `resultCode`·`msg`·`data`로 감싼 응답을 돌려주므로, 최상위에서 `$.id`, `$.username`을 찾을 수 없습니다. 다음 커밋(086)에서 구현을 바꿉니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 085 커밋(원본 태그 091) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1MemberControllerTest.java`**
+
+```java
+114     @Test
+115     @DisplayName("내 정보")
+116     void t3() throws Exception {
+...
+129         resultActions
+130                 .andExpect(handler().handlerType(ApiV1MemberController.class))
+131                 .andExpect(handler().methodName("me"))
+132                 .andExpect(status().isOk())
+133                 .andExpect(jsonPath("$.id").value(member.getId()))
+134                 .andExpect(jsonPath("$.createDate").value(Matchers.startsWith(member.getCreateDate().toString().substring(0, 20))))
+135                 .andExpect(jsonPath("$.modifyDate").value(Matchers.startsWith(member.getModifyDate().toString().substring(0, 20))))
+136                 .andExpect(jsonPath("$.username").value(member.getUsername()))
+137                 .andExpect(jsonPath("$.name").value(member.getName()));
+138     }
+...
+140     @Test
+141     @DisplayName("내 정보, with apiKey Cookie")
+142     void t4() throws Exception {
+...
+155         resultActions
+156                 .andExpect(handler().handlerType(ApiV1MemberController.class))
+157                 .andExpect(handler().methodName("me"))
+158                 .andExpect(status().isOk())
+159                 .andExpect(jsonPath("$.id").value(member.getId()))
+160                 .andExpect(jsonPath("$.createDate").value(Matchers.startsWith(member.getCreateDate().toString().substring(0, 20))))
+161                 .andExpect(jsonPath("$.modifyDate").value(Matchers.startsWith(member.getModifyDate().toString().substring(0, 20))))
+162                 .andExpect(jsonPath("$.username").value(member.getUsername()))
+163                 .andExpect(jsonPath("$.name").value(member.getName()));
+164     }
+```
+
+- 요청 부분(헤더로 apiKey를 보내는 `t3`, 쿠키로 보내는 `t4`)은 그대로이고, 응답 검사만 바뀌었습니다.
+- 지워진 검사: `$.resultCode`(`200-1`), `$.msg`(`...님의 정보입니다.`), `$.data`가 있는지. 응답이 더 이상 `RsData`가 아니기 때문입니다.
+- **[133~135]**, **[137]**, **[159~161]**, **[163]** 예전에는 `$.data.id`처럼 `data` 아래를 보던 경로가 `$.id`처럼 최상위로 올라왔습니다.
+- **[136]**, **[162]** 새로 `username`을 확인합니다.
+- `status().isOk()`는 그대로입니다. `RsData`가 없어도 예외가 없으면 기본 200이 나갑니다.
+
+**테스트 결과**: `./gradlew test` 33개 중 2개 실패
+
+- 실패: `ApiV1MemberControllerTest > 내 정보`
+- 실패: `ApiV1MemberControllerTest > 내 정보, with apiKey Cookie`
