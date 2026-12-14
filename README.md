@@ -117,6 +117,7 @@
 | `081` | 엑세스 토큰 만료 시간을 다시 20분으로 (89강) |
 | `082` | 관리자용 회원 다건조회 GET /api/v1/adm/members 구현 (90강) |
 | `083` | username을 더한 MemberWithUsernameDto 추가 (90강) |
+| `084` | 관리자용 회원 다건조회 테스트 추가 (90강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -6480,3 +6481,70 @@ console.log(`accessToken 교체 : ${accessToken}`);
 | 누구나 | `GET /api/v1/adm/members` | 200, `[{"id":1,"createDate":"...","modifyDate":"...","username":"system","name":"시스템"}, ...]` |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (32개)
+
+### 커밋 084: 관리자용 회원 다건조회 테스트 추가 (90강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/member/member/controller/ApiV1AdmMemberControllerTest.java` | 새 파일. 다건조회 테스트 `t1` |
+
+18강부터는 테스트를 먼저 쓰고 구현했지만, 이번에는 구현(082·083)을 먼저 했습니다. 강의 커밋 메시지대로 **이런 식으로 구현을 먼저 했다면 뒤늦게라도 테스트를 추가해야 합니다.** 구현이 이미 있으므로 이 테스트는 추가하자마자 통과해야 하는 테스트입니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 084 커밋(원본 태그 090-3) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1AdmMemberControllerTest.java`**
+
+```java
+22  @ActiveProfiles("test")
+23  @SpringBootTest
+24  @AutoConfigureMockMvc
+25  @Transactional
+26  public class ApiV1AdmMemberControllerTest {
+27      @Autowired
+28      private MemberService memberService;
+29      @Autowired
+30      private MockMvc mvc;
+31
+32      @Test
+33      @DisplayName("다건조회")
+34      void t1() throws Exception {
+35          ResultActions resultActions = mvc
+36                  .perform(
+37                          get("/api/v1/adm/members")
+38                  )
+39                  .andDo(print());
+40
+41          List<Member> members = memberService.findAll();
+42
+43          resultActions
+44                  .andExpect(handler().handlerType(ApiV1AdmMemberController.class))
+45                  .andExpect(handler().methodName("getItems"))
+46                  .andExpect(status().isOk())
+47                  .andExpect(jsonPath("$.length()").value(members.size()));
+48
+49          for (int i = 0; i < members.size(); i++) {
+50              Member member = members.get(i);
+51              resultActions
+52                      .andExpect(jsonPath("$[%d].id".formatted(i)).value(member.getId()))
+53                      .andExpect(jsonPath("$[%d].createDate".formatted(i)).value(Matchers.startsWith(member.getCreateDate().toString().substring(0, 20))))
+54                      .andExpect(jsonPath("$[%d].modifyDate".formatted(i)).value(Matchers.startsWith(member.getModifyDate().toString().substring(0, 20))))
+55                      .andExpect(jsonPath("$[%d].name".formatted(i)).value(member.getName()))
+56                      .andExpect(jsonPath("$[%d].username".formatted(i)).value(member.getUsername()));
+57          }
+58      }
+59  }
+```
+
+- **[22~25]** 다른 컨트롤러 테스트와 같은 설정입니다. `test` 프로필로 스프링 앱 전체를 띄우고, `MockMvc`로 가짜 HTTP 요청을 보내며, 테스트가 끝나면 DB 변경을 롤백합니다.
+- **[37]** 인증정보 없이 요청합니다. 지금 `getItems`에는 인증·인가 체크가 없으므로 이대로 200이 나옵니다. 93강에서 관리자 체크를 넣을 때 이 요청에 관리자의 apiKey를 붙입니다.
+- **[41]** 기대값을 만들려고 테스트 안에서 직접 회원 전체를 조회합니다. 컨트롤러와 같은 `findAll`이므로 순서도 같습니다.
+- **[47]** 응답이 `RsData`가 아니라 JSON 배열이므로 경로가 `$`(최상위)부터 시작합니다. `$.length()`는 배열의 길이, 즉 회원 수입니다.
+- **[49~57]** 배열의 각 원소(`$[0]`, `$[1]`, ...)를 같은 순서의 회원과 하나씩 비교합니다. `"$[%d].id".formatted(i)`는 `%d` 자리에 `i`를 넣어 `$[0].id` 같은 경로를 만듭니다.
+  - **[53~54]** 날짜는 앞 20글자만 비교합니다. 18강의 회원가입 테스트에서 쓴 방식 그대로입니다.
+  - **[56]** 083에서 추가한 `username`까지 확인합니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (33개)
