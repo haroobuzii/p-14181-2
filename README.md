@@ -136,6 +136,7 @@
 | `099` | 필터의 System.out.println을 logger.debug로 교체 (105강) |
 | `100` | com.back 패키지 로그 레벨을 DEBUG로 설정 (105강) |
 | `101` | 실험 1, 필터에서 /api/ 요청을 모두 404로 막기 (107강) |
+| `102` | 실험 2, 필터에서 filterChain.doFilter 호출 제거 (107강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -7822,6 +7823,71 @@ console.log(`accessToken 교체 : ${accessToken}`);
 |---|---|---|
 | API 요청 | `GET /api/v1/posts` 등 `/api/`로 시작하는 모든 요청 | `404`, `{"resultCode": "404-1", "msg": "메롱"}` |
 | API가 아닌 요청 | `/h2-console` 등 | 평소와 같음 |
+
+**테스트 결과**: `./gradlew test` 37개 중 33개 실패
+
+- 실패: `ApiV1MemberControllerTest > 회원가입`
+- 실패: `ApiV1MemberControllerTest > 로그인`
+- 실패: `ApiV1MemberControllerTest > 내 정보`
+- 실패: `ApiV1MemberControllerTest > 내 정보, with apiKey Cookie`
+- 실패: `ApiV1MemberControllerTest > 로그아웃`
+- 실패: `ApiV1MemberControllerTest > 엑세스 토큰이 만료되었거나 유효하지 않다면 apiKey를 통해서 재발급`
+- 실패: `ApiV1PostControllerTest > 글 작성`
+- 실패: `ApiV1PostControllerTest > 글 수정`
+- 실패: `ApiV1PostControllerTest > 글 삭제`
+- 실패: `ApiV1PostControllerTest > 글 단건조회`
+- 실패: `ApiV1PostControllerTest > 글 다건조회`
+- 실패: `ApiV1PostControllerTest > 글 단건조회, 404`
+- 실패: `ApiV1PostControllerTest > 글 작성, without title`
+- 실패: `ApiV1PostControllerTest > 글 작성, without content`
+- 실패: `ApiV1PostControllerTest > 글 작성, with wrong json syntax`
+- 실패: `ApiV1PostControllerTest > 글 쓰기, without authorization header`
+- 실패: `ApiV1PostControllerTest > 글 쓰기, with wrong authorization header`
+- 실패: `ApiV1PostControllerTest > 글 수정, without permission`
+- 실패: `ApiV1PostControllerTest > 글 삭제, without permission`
+- 실패: `ApiV1PostControllerTest > 글 쓰기, with wrong apiKey, with valid accessToken`
+- 실패: `ApiV1PostControllerTest > 글 쓰기, with wrong apiKey cookie, with valid accessToken cookie`
+- 실패: `ApiV1AdmPostControllerTest > count`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 단건조회`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 다건조회`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 삭제`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 수정`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 작성`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 수정, without permission`
+- 실패: `ApiV1PostCommentControllerTest > 댓글 삭제, without permission`
+- 실패: `ApiV1AdmMemberControllerTest > 다건조회`
+- 실패: `ApiV1AdmMemberControllerTest > 단건조회`
+- 실패: `ApiV1AdmMemberControllerTest > 다건조회, without permission`
+- 실패: `ApiV1AdmMemberControllerTest > 단건조회, without permission`
+
+### 커밋 102: 실험 2, 필터에서 `filterChain.doFilter` 호출 제거 (107강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/security/CustomAuthenticationFilter.java` | 101의 404 분기와 `filterChain.doFilter(request, response)` 호출을 지워, 로그만 찍고 끝나는 필터로 만듦 |
+
+필터가 **다음으로 넘기지 않으면** 어떻게 되는지 확인하는 실험 커밋입니다. 이제 이 필터를 거치는 모든 요청이 필터에서 멈춥니다. 강의 노트에는 "주석 처리"라고 되어 있지만, 원본 커밋에서는 해당 줄들을 지웠습니다(강의 원본 그대로).
+
+#### 코드 상세 설명
+
+> 줄 번호는 102 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `CustomAuthenticationFilter.java`**
+
+```java
+15  public class CustomAuthenticationFilter extends OncePerRequestFilter {
+16      @Override
+17      protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain) throws ServletException, IOException {
+18          logger.debug("Processing request for " + request.getRequestURI());
+19      }
+20  }
+```
+
+- **[17~19]** 로그 한 줄만 찍고 메서드가 끝납니다. `filterChain.doFilter(request, response)`가 없으므로 요청은 다음 필터로 넘어가지 않습니다. 105강에서 이 필터를 `addFilterBefore`로 시큐리티 필터 체인에 넣었으므로, 이 필터를 지나는 요청은 컨트롤러는 물론 h2-console까지 아무 데도 닿지 못합니다.
+- 101과 달리 `response`에 아무것도 쓰지 않았습니다. 그래서 응답은 상태 코드도 본문도 따로 정하지 않은 빈 응답이 됩니다.
+- 정리하면 필터에서 요청을 계속 진행시키려면 **반드시** `filterChain.doFilter`를 불러야 합니다. 108강부터 필터에 분기를 넣을 때 각 분기마다 `doFilter`를 부르고 `return`하는 이유가 여기 있습니다.
 
 **테스트 결과**: `./gradlew test` 37개 중 33개 실패
 
