@@ -116,6 +116,7 @@
 | `080` | 확인용으로 엑세스 토큰 만료 시간을 10초로 줄임 (89강) |
 | `081` | 엑세스 토큰 만료 시간을 다시 20분으로 (89강) |
 | `082` | 관리자용 회원 다건조회 GET /api/v1/adm/members 구현 (90강) |
+| `083` | username을 더한 MemberWithUsernameDto 추가 (90강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -6412,5 +6413,70 @@ console.log(`accessToken 교체 : ${accessToken}`);
 | 경우 | 요청 | 응답 |
 |---|---|---|
 | 누구나 | `GET /api/v1/adm/members` (인증정보 없어도 됨) | 200, `[{"id":1,"createDate":"...","modifyDate":"...","name":"시스템"}, ...]` |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (32개)
+
+### 커밋 083: `username`을 더한 `MemberWithUsernameDto` 추가 (90강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/dto/MemberWithUsernameDto.java` | 새 파일. `MemberDto`의 네 항목에 `username`을 더한 DTO |
+| `src/main/java/com/back/domain/member/member/controller/ApiV1AdmMemberController.java` | `getItems`가 `MemberWithUsernameDto` 목록을 돌려주도록 변경 |
+
+관리자 화면에서는 회원의 로그인 아이디(`username`)도 보여야 하므로, 다건조회 응답 항목에 `username`을 추가합니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 083 커밋(원본 태그 090-2) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `MemberWithUsernameDto.java`**
+
+```java
+ 7  public record MemberWithUsernameDto(
+ 8          int id,
+ 9          LocalDateTime createDate,
+10          LocalDateTime modifyDate,
+11          String username,
+12          String name
+13  ) {
+14      public MemberWithUsernameDto(Member member) {
+15          this(
+16                  member.getId(),
+17                  member.getCreateDate(),
+18                  member.getModifyDate(),
+19                  member.getUsername(),
+20                  member.getName()
+21          );
+22      }
+23  }
+```
+
+- **[7~13]** 18강의 `MemberDto`와 같은 모양의 `record`에 `username` 하나만 더했습니다.
+- **[11]** `MemberDto`는 고치지 않고 새 DTO를 만듭니다. `MemberDto`는 회원가입·로그인·내 정보 응답에서 이미 쓰고 있으므로, `username`이 필요한 응답에서만 `MemberWithUsernameDto`를 씁니다. 이름도 "username이 들어 있는 회원 DTO"라는 뜻을 그대로 담았습니다.
+- **[14~22]** `Member`를 받아 필요한 값만 꺼내 기본 생성자로 넘기는 생성자입니다. `MemberWithUsernameDto::new`로 쓸 수 있습니다.
+
+**② `ApiV1AdmMemberController.java`**
+
+```java
+ 4  import com.back.domain.member.member.dto.MemberWithUsernameDto;
+...
+25      @GetMapping
+26      @Transactional(readOnly = true)
+27      public List<MemberWithUsernameDto> getItems() {
+28          List<Member> members = memberService.findAll();
+29
+30          return members.stream()
+31                  .map(MemberWithUsernameDto::new)
+32                  .toList();
+33      }
+```
+
+- **[27]**, **[31]** 반환 타입과 변환에 쓰는 DTO만 `MemberWithUsernameDto`로 바뀌었습니다. 나머지는 082와 같습니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 누구나 | `GET /api/v1/adm/members` | 200, `[{"id":1,"createDate":"...","modifyDate":"...","username":"system","name":"시스템"}, ...]` |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (32개)
