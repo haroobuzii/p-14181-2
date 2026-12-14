@@ -123,6 +123,7 @@
 | `087` | 관리자용 회원 단건조회 테스트 추가 (92강) |
 | `088` | 관리자용 회원 단건조회 GET /api/v1/adm/members/{id} 구현 (92강) |
 | `089` | 관리자 회원 조회 테스트에 권한 없음 케이스 추가 (93강) |
+| `090` | Member.isAdmin 추가, 관리자용 회원 조회에 권한 체크 (93강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -6879,3 +6880,86 @@ console.log(`accessToken 교체 : ${accessToken}`);
 
 - 실패: `ApiV1AdmMemberControllerTest > 다건조회, without permission`
 - 실패: `ApiV1AdmMemberControllerTest > 단건조회, without permission`
+
+### 커밋 090: `Member.isAdmin` 추가, 관리자용 회원 조회에 인증·인가 체크 (93강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/entity/Member.java` | username이 `system`이나 `admin`이면 `true`를 돌려주는 `isAdmin` 추가 |
+| `src/main/java/com/back/domain/member/member/controller/ApiV1AdmMemberController.java` | `Rq` 주입. `getItems`·`getItem` 맨 앞에서 `rq.getActor()`로 인증하고, 관리자가 아니면 `403-1` |
+
+089에서 추가한 권한 없음 테스트(`t3`, `t4`)를 통과시키는 구현입니다. 이제 관리자용 회원 조회 API는 `system`, `admin`만 쓸 수 있습니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 090 커밋(원본 태그 093-2) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Member.java`**
+
+```java
+22      public Member(int id, String username, String name) {
+23          setId(id);
+24          this.username = username;
+25          setName(name);
+26      }
+...
+47      public boolean isAdmin() {
+48          if ("system".equals(username)) return true;
+49          if ("admin".equals(username)) return true;
+50
+51          return false;
+52      }
+```
+
+- **[47~52]** 이 회원이 관리자인지 알려 주는 메서드입니다. 아직 회원에 역할(role)을 저장하는 필드가 없으므로, **username이 `system` 또는 `admin`이면 관리자**로 정합니다. 둘 다 `BaseInitData`가 만드는 샘플 회원입니다.
+- **[48~49]** `"system".equals(username)`처럼 문자열 상수 쪽에서 `equals`를 부르면, `username`이 `null`이어도 `NullPointerException` 없이 `false`가 됩니다.
+- **[22~26]** 기존 코드입니다. 엑세스 토큰이 유효하면 `getActor`는 DB 조회 없이 이 생성자로 회원 객체를 만듭니다(84강, `name`은 86강에서 추가). 이 객체에도 `username`은 들어 있으므로, `isAdmin`은 apiKey로 인증하든 엑세스 토큰으로 인증하든 똑같이 동작합니다.
+
+**② `ApiV1AdmMemberController.java`**
+
+```java
+ 7  import com.back.global.exception.ServiceException;
+ 8  import com.back.global.rq.Rq;
+...
+26      private final MemberService memberService;
+27      private final Rq rq;
+28
+29      @GetMapping
+30      @Transactional(readOnly = true)
+31      public List<MemberWithUsernameDto> getItems() {
+32          Member actor = rq.getActor();
+33
+34          if (!actor.isAdmin())
+35              throw new ServiceException("403-1", "권한이 없습니다.");
+36
+37          List<Member> members = memberService.findAll();
+...
+44      @GetMapping("/{id}")
+45      @Transactional(readOnly = true)
+46      public MemberWithUsernameDto getItem(
+47              @PathVariable int id
+48      ) {
+49          Member actor = rq.getActor();
+50
+51          if (!actor.isAdmin())
+52              throw new ServiceException("403-1", "권한이 없습니다.");
+53
+54          Member member = memberService.findById(id).get();
+```
+
+- **[27]** 글·회원 컨트롤러처럼 `Rq`를 주입받습니다. `final` 필드라 `@RequiredArgsConstructor`가 만든 생성자로 들어옵니다.
+- **[32]**, **[49]** **인증.** 요청을 보낸 회원을 알아냅니다. 인증정보가 없거나 틀리면 여기서 `401-1`·`401-2`·`401-3` 예외가 나고 아래로 내려가지 않습니다.
+- **[34~35]**, **[51~52]** **인가.** 인증된 회원이 관리자가 아니면 `ServiceException("403-1", "권한이 없습니다.")`을 던집니다. `GlobalExceptionHandler`가 결과 코드 앞자리(`403`)를 HTTP 상태로 써서 응답합니다.
+- 체크를 통과한 뒤의 조회 코드는 그대로입니다. 인증 1줄과 인가 2줄이 두 메서드에 똑같이 반복되고, 관리자용 엔드포인트가 늘어날 때마다 이 코드도 함께 늘어납니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 관리자 | `GET /api/v1/adm/members`, `Authorization: Bearer <admin의 apiKey>` | 200, 회원 목록 배열 |
+| 일반 회원 | `GET /api/v1/adm/members`, `Authorization: Bearer <user1의 apiKey>` | 403, `{"resultCode":"403-1","msg":"권한이 없습니다."}` |
+| 로그인 안 함 | `GET /api/v1/adm/members`, 헤더·쿠키 없음 | 401, `{"resultCode":"401-1","msg":"로그인 후 이용해주세요."}` |
+| 관리자 (단건) | `GET /api/v1/adm/members/1`, `Authorization: Bearer <admin의 apiKey>` | 200, 1번 회원 정보 |
+| 일반 회원 (단건) | `GET /api/v1/adm/members/1`, `Authorization: Bearer <user1의 apiKey>` | 403, `403-1` |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (36개)
