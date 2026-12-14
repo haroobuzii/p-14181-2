@@ -109,6 +109,7 @@
 | `073` | 글 작성 시 작성자를 findById로 다시 조회 (85강) |
 | `074` | 엑세스 토큰 payload의 name 검사 테스트 추가 (86강) |
 | `075` | AuthTokenService가 엑세스 토큰에 name 추가 (86강) |
+| `076` | getActor가 토큰의 name 사용, 글 작성은 getActor만 사용 (86강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -5929,5 +5930,86 @@ JWT를 "만들기만 하고 출력해 보던" 테스트를 "만들고, 검증하
 - **[26]** payload `Map`에 `"name", name` 한 쌍이 추가되었습니다. `Map.of(키1, 값1, 키2, 값2, ...)` 형태이므로 키와 값을 번갈아 적습니다. 이 `Map`이 JWT의 claims가 됩니다(66강의 `Ut.jwt.toString`).
 - **[37]** 토큰을 풀 때도 `name`을 꺼냅니다. claims 값은 `Object`로 나오므로 `(String)`으로 형변환합니다.
 - **[39]** 돌려주는 `Map`에도 `name`을 넣습니다. 72강에서 본 것처럼 이 메서드는 토큰의 claims를 그대로 넘기지 않고 필요한 키만 골라 새 `Map`을 만들기 때문에, 여기에 추가하지 않으면 토큰 안에 `name`이 있어도 바깥에서는 보이지 않습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (31개)
+
+### 커밋 076: `Rq.getActor`가 토큰의 `name`까지 채움, 글 작성은 다시 `rq.getActor()`만 사용 (86강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/entity/Member.java` | 생성자를 `Member(int id, String username, String name)`으로 바꾸고, `nickname`을 채우는 `setName` 추가 |
+| `src/main/java/com/back/global/rq/Rq.java` | payload에서 `name`도 꺼내 `new Member(id, username, name)`으로 생성 |
+| `src/main/java/com/back/domain/post/post/controller/ApiV1PostController.java` | 073에서 넣은 `MemberService` 주입과 `findById`를 되돌려 `rq.getActor()`만 사용 |
+
+엑세스 토큰으로 인증해도 `getActor`가 돌려주는 `Member`에 이름이 들어 있으므로, 글 작성 API는 DB에서 회원을 다시 조회하지 않고도 `authorName`을 채울 수 있습니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 076 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Member.java`**
+
+```java
+18      private String nickname;
+...
+22      public Member(int id, String username, String name) {
+23          setId(id);
+24          this.username = username;
+25          setName(name);
+26      }
+...
+35      public String getName() {
+36          return nickname;
+37      }
+38
+39      public void setName(String name) {
+40          this.nickname = name;
+41      }
+```
+
+- **[22]** 84강의 2개짜리 생성자에 `name`이 추가되었습니다. 이 생성자를 쓰는 곳은 `Rq.getActor` 한 곳뿐이므로 고칠 곳도 거기뿐입니다.
+- **[25], [39~41]** 필드 이름은 `nickname`이지만 바깥에서는 `getName()`으로 읽어 왔습니다(18강). 같은 규칙으로 값을 넣는 쪽도 `setName(name)`을 만들어 `nickname`에 저장합니다. 생성자 안에서 `this.nickname = name`이라고 직접 써도 결과는 같지만, 이름 규칙을 `getName`/`setName` 짝으로 맞춘 것입니다.
+  - `setName`은 `public`이라 바깥에서도 부를 수 있습니다.
+
+**② `Rq.java`**
+
+```java
+50              if (payload != null) {
+51                  int id = (int) payload.get("id");
+52                  String username = (String) payload.get("username");
+53                  String name = (String) payload.get("name");
+54
+55                  member = new Member(id, username, name);
+56              }
+```
+
+- **[53]** 075에서 `memberService.payload`(→ `AuthTokenService.payload`)가 `name`도 돌려주게 되었으므로 꺼내서 씁니다.
+- **[55]** 이제 토큰으로 만든 `Member`에도 이름이 있습니다. 여전히 DB 조회는 없습니다.
+
+**③ `ApiV1PostController.java`**
+
+```java
+28  public class ApiV1PostController {
+29      private final PostService postService;
+30      private final Rq rq;
+...
+84      @PostMapping
+85      @Transactional
+86      @Operation(summary = "작성")
+87      public RsData<PostDto> write(
+88              @RequestBody @Valid PostWriteReqBody reqBody
+89      ) {
+90          Member actor = rq.getActor();
+```
+
+- **[29~30]** 073에서 추가한 `MemberService` 필드와 import를 다시 지웠습니다.
+- **[90]** 073의 `memberService.findById(rq.getActor().getId()).get()`이 84강 이전과 같은 `rq.getActor()`로 돌아왔습니다. 엑세스 토큰으로 인증했다면 이 `actor`는 DB에서 읽은 엔티티가 아니지만, `PostDto`에 필요한 `id`와 이름(`getName()`)은 모두 들어 있습니다.
+
+| 경우 | 요청 (`POST /api/v1/posts`) | `write`에서 회원 SELECT |
+|---|---|---|
+| apiKey만 | `Authorization: Bearer {apiKey}` | `getActor`의 `findByApiKey` 1번 |
+| apiKey + 유효한 엑세스 토큰 | `Authorization: Bearer {apiKey} {accessToken}` | 없음 (073에서는 `findById` 1번) |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (31개)
