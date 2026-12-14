@@ -142,6 +142,7 @@
 | `105` | PasswordEncoder 빈을 AppConfig로 옮겨 순환참조 해결 (108강) |
 | `106` | apiKey와 accessToken이 둘 다 없으면 필터 통과 (110강) |
 | `107` | 필터에서 accessToken 또는 apiKey로 인증 수행 (111강) |
+| `108` | 필터에서 ServiceException을 직접 JSON 응답으로 처리 (112강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -8346,3 +8347,102 @@ Relying upon circular references is discouraged and they are prohibited by defau
 **테스트 결과**: `./gradlew test` 37개 중 1개 실패
 
 - 실패: `ApiV1PostControllerTest > 글 쓰기, with wrong authorization header`
+
+## 112강: 필터에서는 예외 처리를 직접 해야 한다, t11 성공
+
+111강부터 apiKey가 유효하지 않은 요청은 컨트롤러에 들어가기 전에 필터에서 **입구컷**됩니다. 이때 필터가 던진 `ServiceException`은 11강에서 만든 `GlobalExceptionHandler`(`@RestControllerAdvice`)가 잡아 주지 않습니다. `GlobalExceptionHandler`는 컨트롤러(스프링 MVC) 안에서 난 예외를 처리하는데, 필터는 그보다 앞에서 동작하기 때문입니다. 아쉽게도 필터에서는 예외 처리를 직접 해야 합니다.
+
+그래서 필터 본문을 `try`로 감싸고, `ServiceException`이 나면 그 안의 `RsData`로 상태 코드와 JSON 본문을 직접 써서 응답합니다. 이제 `t11`이 기대하는 `401`, `401-3` 응답이 나옵니다. 다만 요청이 컨트롤러까지 가지 않으므로, `t11`에서 "어느 컨트롤러의 어느 메서드가 처리했는지" 검사하는 두 줄은 지웁니다.
+
+### 커밋 108: 필터에서 `ServiceException`을 직접 JSON 응답으로 처리 (112강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/security/CustomAuthenticationFilter.java` | 기존 본문을 `work` 메서드로 옮기고, `doFilterInternal`에서 `work`를 `try`로 감싸 `ServiceException`이 나면 `RsData`의 상태 코드·`resultCode`·`msg`로 JSON 응답을 직접 씀 |
+| `src/test/java/com/back/domain/post/post/controller/ApiV1PostControllerTest.java` | `t11`에서 처리한 컨트롤러·메서드를 검사하는 `handler()` 두 줄 삭제 |
+
+107에서 실패하던 `t11`을 통과시키는 커밋입니다. 필터에서 난 인증 오류도 컨트롤러에서 난 오류와 같은 모양(`resultCode`, `msg`)의 JSON으로 응답합니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 108 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `CustomAuthenticationFilter.java`**
+
+```java
+  7  import com.back.global.rsData.RsData;
+...
+ 26      @Override
+ 27      protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain) throws ServletException, IOException {
+ 28          logger.debug("Processing request for " + request.getRequestURI());
+ 29
+ 30          try {
+ 31              work(request, response, filterChain);
+ 32          } catch (ServiceException e) {
+ 33              RsData<Void> rsData = e.getRsData();
+ 34              response.setContentType("application/json");
+ 35              response.setStatus(rsData.statusCode());
+ 36              response.getWriter().write("""
+ 37                      {
+ 38                          "resultCode": "%s",
+ 39                          "msg": "%s"
+ 40                      }
+ 41                      """.formatted(rsData.resultCode(), rsData.msg()));
+ 42          }
+ 43      }
+ 44
+ 45      private void work(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain) throws ServletException, IOException {
+ 46          // API 요청이 아니라면 패스
+ 47          if (!request.getRequestURI().startsWith("/api/")) {
+...
+103          if (member == null) {
+104              member = memberService
+105                      .findByApiKey(apiKey)
+106                      .orElseThrow(() -> new ServiceException("401-3", "API 키가 유효하지 않습니다."));
+107          }
+...
+116          filterChain.doFilter(request, response);
+117      }
+```
+
+- **[45~117]** 107까지 `doFilterInternal`에 있던 코드 전체를 `work`라는 `private` 메서드로 옮겼습니다. 내용은 그대로입니다. 이렇게 하면 `doFilterInternal`은 "`work`를 실행하고, 예외가 나면 응답을 만든다"는 일만 하게 되어, 긴 본문 전체를 `try` 블록 안에 들여쓰지 않아도 됩니다.
+- **[30~31]** `work`를 `try`로 감쌉니다. `work` 안의 [65](`401-2`), [106](`401-3`)에서 던진 `ServiceException`이 [32]로 옵니다.
+- **[32]** 필터는 스프링 MVC(`DispatcherServlet`)보다 앞에서 동작하므로, 11강의 `GlobalExceptionHandler`가 처리해 주지 않습니다. 그래서 필터에서 직접 잡습니다. `ServiceException`만 잡으므로 다른 종류의 예외는 지금처럼 밖으로 나갑니다.
+- **[33]** 11강에서 만든 `ServiceException.getRsData()`로 예외에 담긴 `resultCode`, `msg`를 `RsData`로 받습니다. `RsData`는 `resultCode`의 앞부분(`401-3`이면 `401`)을 `statusCode`로 계산해 둡니다.
+- **[34]** 응답이 JSON이라고 알립니다. 107강 실험 1(커밋 101)에서는 `application/json;charset=UTF-8`로 문자셋까지 적었지만, 여기서는 `application/json`만 적었습니다(강의 원본 그대로).
+- **[35]** `statusCode`로 HTTP 상태 코드를 정합니다. `401-3`이면 `401 Unauthorized`입니다. `GlobalExceptionHandler`가 `RsData`의 `statusCode`로 응답 상태를 정하는 것과 같은 결과입니다.
+- **[36~41]** 응답 본문을 직접 씁니다.
+  - `"""`로 감싼 부분은 **텍스트 블록**입니다. 여러 줄 문자열을 `\n`이나 `\"` 없이 보이는 그대로 적을 수 있습니다. 101의 `"{\"resultCode\": ...}"`보다 읽기 쉽습니다.
+  - `.formatted(...)`는 문자열 안의 `%s` 자리에 인자를 차례로 넣습니다. 첫 `%s`에 `resultCode`, 둘째 `%s`에 `msg`가 들어갑니다.
+  - 값을 문자열에 그대로 끼워 넣으므로, `msg`에 큰따옴표 같은 문자가 들어 있으면 JSON 형식이 깨질 수 있습니다. 지금 필터가 던지는 메시지에는 그런 문자가 없습니다.
+- `catch` 블록에서는 `filterChain.doFilter`를 부르지 않습니다. 107강 실험 1과 같이 요청은 여기서 끝나고, 방금 쓴 JSON이 응답이 됩니다. 이것이 강의 제목의 "입구컷"입니다.
+
+**② `ApiV1PostControllerTest.java`**
+
+```java
+246      @Test
+247      @DisplayName("글 쓰기, with wrong authorization header")
+248      void t11() throws Exception {
+249          ResultActions resultActions = mvc
+250                  .perform(
+251                          post("/api/v1/posts")
+252                                  .header("Authorization", "Bearer wrong-api-key")
+...
+263          resultActions
+264                  .andExpect(status().isUnauthorized())
+265                  .andExpect(jsonPath("$.resultCode").value("401-3"))
+266                  .andExpect(jsonPath("$.msg").value("API 키가 유효하지 않습니다."));
+267      }
+```
+
+- **[263~266]** `.andExpect(handler().handlerType(ApiV1PostController.class))`와 `.andExpect(handler().methodName("write"))` 두 줄이 [263]과 [264] 사이에서 빠졌습니다. 이 두 줄은 "요청을 `ApiV1PostController.write`가 처리했는가"를 검사하는데, 이제 잘못된 apiKey는 필터에서 막혀 **컨트롤러에 도달하지 않으므로** 맞지 않는 검사가 되었습니다.
+- **[264~266]** 응답 검사는 그대로입니다. 필터의 [33~41]이 같은 `401`, `401-3`, `API 키가 유효하지 않습니다.`를 돌려줍니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| apiKey가 틀림 | `Authorization: Bearer wrong-api-key` | `401`, `{"resultCode": "401-3", "msg": "API 키가 유효하지 않습니다."}` (필터에서 응답, 컨트롤러 미도달) |
+| 헤더 형식이 틀림 | `Authorization: xxx` | `401`, `{"resultCode": "401-2", "msg": "Authorization 헤더가 Bearer 형식이 아닙니다."}` (필터에서 응답) |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (37개)
