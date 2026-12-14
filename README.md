@@ -119,6 +119,7 @@
 | `083` | username을 더한 MemberWithUsernameDto 추가 (90강) |
 | `084` | 관리자용 회원 다건조회 테스트 추가 (90강) |
 | `085` | 내 정보 테스트를 간소화된 응답 양식으로 변경 (91강) |
+| `086` | 내 정보 API가 MemberWithUsernameDto를 그대로 반환 (91강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -6619,3 +6620,44 @@ console.log(`accessToken 교체 : ${accessToken}`);
 
 - 실패: `ApiV1MemberControllerTest > 내 정보`
 - 실패: `ApiV1MemberControllerTest > 내 정보, with apiKey Cookie`
+
+### 커밋 086: 내 정보 API가 `MemberWithUsernameDto`를 그대로 반환 (91강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/controller/ApiV1MemberController.java` | `me`의 반환 타입을 `RsData<MemberDto>`에서 `MemberWithUsernameDto`로 바꾸고 `RsData` 생성 코드 삭제 |
+
+085에서 바꾼 내 정보 테스트를 통과시키는 구현입니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 086 커밋(원본 태그 091-2) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1MemberController.java`**
+
+```java
+ 5  import com.back.domain.member.member.dto.MemberWithUsernameDto;
+...
+119     @GetMapping("/me")
+120     @Transactional(readOnly = true)
+121     public MemberWithUsernameDto me() {
+122         Member actor = memberService.findById(rq.getActor().getId()).get();
+123
+124         return new MemberWithUsernameDto(actor);
+125     }
+```
+
+- **[121]** 반환 타입이 DTO 자체입니다. 스프링 MVC가 이 객체를 그대로 JSON으로 바꿔 응답 본문에 씁니다. `RsData`를 돌려주지 않으므로 `ResponseAspect`도 걸리지 않고, 정상 응답이면 200입니다.
+- **[122]** 그대로입니다. `rq.getActor()`가 엑세스 토큰으로 만든 회원 객체에는 `createDate` 같은 값이 없고, 내 정보는 최신 값이어야 하므로 `id`로 DB에서 다시 조회합니다(87강).
+- **[124]** 예전의 `new RsData<>("200-1", "%s님의 정보입니다.", new MemberDto(actor))` 대신 `MemberWithUsernameDto` 하나만 돌려줍니다.
+- 로그인하지 않았거나 인증정보가 틀리면 `rq.getActor()`가 예외를 던지고, 그 응답은 예전처럼 `GlobalExceptionHandler`가 `RsData` 양식(`401-1` 등)으로 만듭니다. 성공 응답만 간소화된 것입니다.
+- `MemberDto` import는 회원가입·로그인 응답에서 계속 쓰므로 남아 있습니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 로그인 함 | `GET /api/v1/members/me`, `Authorization: Bearer <user1의 apiKey>` | 200, `{"id":3,"createDate":"...","modifyDate":"...","username":"user1","name":"유저1"}` |
+| 로그인 안 함 | `GET /api/v1/members/me`, 헤더·쿠키 없음 | 401, `{"resultCode":"401-1","msg":"로그인 후 이용해주세요."}` |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (33개)
