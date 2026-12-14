@@ -106,6 +106,7 @@
 | `070` | 틀린 apiKey + 유효한 엑세스 토큰 글 쓰기 테스트 추가 (81강) |
 | `071` | 엑세스 토큰 정보로 Member 직접 생성, findById 제거 (84강) |
 | `072` | BaseEntity.id를 private으로, Member는 setId 사용 (84강) |
+| `073` | 글 작성 시 작성자를 findById로 다시 조회 (85강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -5751,5 +5752,71 @@ JWT를 "만들기만 하고 출력해 보던" 테스트를 "만들고, 검증하
 ```
 
 - **[23]** 부모의 필드에 직접 대입하던 `this.id = id`가 부모가 열어 준 `setId(id)` 호출로 바뀌었습니다. 강의 커밋 설명대로 "`Member` 클래스가 부모의 `id`를 직접 다루지 않고 `setId` 메서드를 사용"하도록 한 것입니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (31개)
+
+## 85강: 글 작성 응답의 작성자 이름 때문에 다시 `findById`
+
+84강에서 엑세스 토큰으로 만든 `Member`에는 `id`와 `username`만 들어 있습니다. 그런데 글 작성 API는 응답으로 `PostDto`를 돌려주고, `PostDto`에는 `authorName`(작성자 이름)이 있습니다. `authorName`은 `post.getAuthor().getName()`, 즉 회원의 `nickname`에서 오는데, 토큰으로 만든 `Member`는 `nickname`이 `null`입니다. 엑세스 토큰으로 글을 쓰면 응답의 작성자 이름이 비게 됩니다.
+
+이 강에서는 글 작성 API에서만 `rq.getActor()`로 얻은 `id`로 `memberService.findById`를 한 번 더 불러, 이름까지 채워진 진짜 회원 엔티티를 씁니다. 인증 자체는 여전히 DB 없이 하지만, 응답에 필요한 정보 때문에 이 API에서는 회원 SELECT가 다시 생깁니다. 86강에서 이 조회를 없애는 다른 방법을 씁니다.
+
+**쿠키에 엑세스 토큰을 저장한다면 claims를 많이 넣으면 왜 안 좋을까?**
+
+이름이 필요하다면 토큰에 이름까지 넣으면 되지 않을까요? 그러면 토큰이 커진다는 비용이 있습니다.
+
+- JWT의 claims는 토큰 안에 들어가는 여러 정보(예: 이름, 이메일 등)입니다.
+- claims가 많아질수록 토큰이 커지고, 주고받는 데이터 양이 늘어납니다.
+- 쿠키는 **모든 요청에 자동으로 포함**됩니다(44강). 74강부터 엑세스 토큰을 쿠키에도 담으므로, 토큰이 커지면 모든 요청이 그만큼 무거워집니다.
+- 그래서 claims에는 꼭 필요한 정보만 넣는 것이 좋습니다.
+
+### 커밋 073: 글 작성 시 작성자를 `findById`로 다시 조회 (85강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/post/post/controller/ApiV1PostController.java` | `MemberService`를 주입받고, `write`에서 `rq.getActor()`의 `id`로 `memberService.findById`를 불러 작성자로 사용 |
+
+엑세스 토큰으로 글을 써도 응답의 `authorName`에 작성자 이름이 채워집니다. 다른 API는 바뀌지 않습니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 073 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1PostController.java`**
+
+```java
+  4  import com.back.domain.member.member.service.MemberService;
+...
+ 29  public class ApiV1PostController {
+ 30      private final PostService postService;
+ 31      private final MemberService memberService;
+ 32      private final Rq rq;
+...
+ 86      @PostMapping
+ 87      @Transactional
+ 88      @Operation(summary = "작성")
+ 89      public RsData<PostDto> write(
+ 90              @RequestBody @Valid PostWriteReqBody reqBody
+ 91      ) {
+ 92          Member actor = memberService.findById(rq.getActor().getId()).get();
+ 93
+ 94          Post post = postService.write(actor, reqBody.title, reqBody.content);
+ 95
+ 96          return new RsData<>(
+ 97                  "201-1",
+ 98                  "%d번 글이 작성되었습니다.".formatted(post.getId()),
+ 99                  new PostDto(post)
+100          );
+101      }
+```
+
+- **[31]** `MemberService`를 필드로 추가합니다. 클래스에 `@RequiredArgsConstructor`가 붙어 있으므로 `final` 필드를 하나 더 적기만 하면 생성자 주입이 됩니다.
+- **[92]** 두 단계로 읽으면 됩니다.
+  - `rq.getActor()`: 인증을 하고 회원을 얻습니다. 엑세스 토큰으로 인증했다면 84강의 `new Member(id, username)`이라 이름이 비어 있습니다.
+  - `memberService.findById(...getId()).get()`: 그 `id`로 DB에서 **이름까지 채워진 회원 엔티티**를 다시 읽습니다. `getActor`를 통과했다면 존재하는 회원이므로 `Optional`을 `.get()`으로 바로 꺼냅니다.
+- **[94~99]** 이 `actor`가 글의 작성자가 되고, `new PostDto(post)`가 `post.getAuthor().getName()`으로 `authorName`을 채웁니다.
+- apiKey로 인증한 경우에는 `getActor`가 이미 DB에서 읽은 엔티티를 주는데도 한 번 더 조회하게 됩니다. 85강 제목대로 "작성자 이름을 구하기 위해서" 감수한 조회이며, 86강에서 다시 정리합니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (31개)
