@@ -124,6 +124,7 @@
 | `088` | 관리자용 회원 단건조회 GET /api/v1/adm/members/{id} 구현 (92강) |
 | `089` | 관리자 회원 조회 테스트에 권한 없음 케이스 추가 (93강) |
 | `090` | Member.isAdmin 추가, 관리자용 회원 조회에 권한 체크 (93강) |
+| `091` | 관리자용 글 컨트롤러 뼈대와 글 수 조회 테스트 추가 (94강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -6963,3 +6964,83 @@ console.log(`accessToken 교체 : ${accessToken}`);
 | 일반 회원 (단건) | `GET /api/v1/adm/members/1`, `Authorization: Bearer <user1의 apiKey>` | 403, `403-1` |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (36개)
+
+## 94강: 관리자용 게시물 통계 API
+
+관리자용 API를 글 쪽에도 하나 만듭니다. 전체 글 수를 알려 주는 `GET /api/v1/adm/posts/count`입니다. 회원과 마찬가지로 관리자용 글 API는 `ApiV1AdmPostController`로 따로 두고, 주소에 `adm`을 넣습니다. 응답은 `{"all": 글 수}` 모양의 객체입니다.
+
+그리고 93강과 똑같이 맨 앞에 인증·인가 체크를 넣습니다. 새 관리자용 엔드포인트를 하나 만들 때마다 같은 체크를 또 복사해 넣어야 한다는 점을 다시 확인하는 강입니다.
+
+커밋은 세 개입니다. 빈 컨트롤러와 테스트를 먼저 만들고(091), 구현한 뒤(092), 관리자 권한 체크를 추가합니다(093).
+
+### 커밋 091: 관리자용 글 컨트롤러 뼈대와 글 수 조회 테스트 추가 (94강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/post/post/controller/ApiV1AdmPostController.java` | 새 파일. 주소(`/api/v1/adm/posts`)와 문서용 어노테이션만 있는 빈 컨트롤러 |
+| `src/test/java/com/back/domain/post/post/controller/ApiV1AdmPostControllerTest.java` | 새 파일. 글 수 조회 테스트 `t1` |
+
+**이 커밋의 `t1`은 실패하는 것이 정상입니다.** 컨트롤러에 `/count`를 처리하는 `count` 메서드가 아직 없기 때문입니다. 테스트가 `ApiV1AdmPostController.class`를 직접 참조하므로, 컴파일이 되도록 빈 컨트롤러 클래스를 함께 만들어 둡니다. 다음 커밋(092)에서 구현합니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 091 커밋(원본 태그 094) 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1AdmPostController.java`**
+
+```java
+ 9  @RestController
+10  @RequestMapping("/api/v1/adm/posts")
+11  @RequiredArgsConstructor
+12  @Tag(name = "ApiV1AdmPostController", description = "관리자용 API 글 컨트롤러")
+13  @SecurityRequirement(name = "bearerAuth")
+14  public class ApiV1AdmPostController {
+15
+16  }
+```
+
+- **[10]** 글 API(`/api/v1/posts`)에 `adm`을 넣은 관리자용 주소입니다. 90강의 `ApiV1AdmMemberController`와 같은 규칙입니다.
+- **[11~13]** 클래스 어노테이션도 `ApiV1AdmMemberController`와 같은 구성입니다. 아직 필드가 없어 `@RequiredArgsConstructor`가 만드는 생성자에는 매개변수가 없습니다.
+
+**② `ApiV1AdmPostControllerTest.java`**
+
+```java
+18  @ActiveProfiles("test")
+19  @SpringBootTest
+20  @AutoConfigureMockMvc
+21  @Transactional
+22  public class ApiV1AdmPostControllerTest {
+23      @Autowired
+24      private MockMvc mvc;
+25
+26      @Autowired
+27      private PostService postService;
+28
+29      @Test
+30      @DisplayName("count")
+31      void t1() throws Exception {
+32          ResultActions resultActions = mvc
+33                  .perform(
+34                          get("/api/v1/adm/posts/count")
+35                  )
+36                  .andDo(print());
+37
+38          resultActions
+39                  .andExpect(handler().handlerType(ApiV1AdmPostController.class))
+40                  .andExpect(handler().methodName("count"))
+41                  .andExpect(status().isOk())
+42                  .andExpect(jsonPath("$.all").value(postService.count()));
+43      }
+44  }
+```
+
+- **[18~21]** 다른 컨트롤러 테스트와 같은 설정입니다.
+- **[34]** `GET /api/v1/adm/posts/count`로 요청합니다. 아직 인증정보는 보내지 않습니다(093에서 추가).
+- **[40]** 처리할 메서드 이름은 `count`입니다.
+- **[42]** 응답 본문의 `all` 값이 전체 글 수와 같은지 봅니다. 기대값은 `PostService.count()`로 테스트 안에서 직접 구합니다. `BaseInitData`가 글이 이미 있는지 확인할 때 쓰던 메서드입니다.
+
+**테스트 결과**: `./gradlew test` 37개 중 1개 실패
+
+- 실패: `ApiV1AdmPostControllerTest > count`
