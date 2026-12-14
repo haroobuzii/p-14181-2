@@ -108,6 +108,7 @@
 | `072` | BaseEntity.id를 private으로, Member는 setId 사용 (84강) |
 | `073` | 글 작성 시 작성자를 findById로 다시 조회 (85강) |
 | `074` | 엑세스 토큰 payload의 name 검사 테스트 추가 (86강) |
+| `075` | AuthTokenService가 엑세스 토큰에 name 추가 (86강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -5881,3 +5882,52 @@ JWT를 "만들기만 하고 출력해 보던" 테스트를 "만들고, 검증하
 **테스트 결과**: `./gradlew test` 31개 중 1개 실패
 
 - 실패: `AuthTokenServiceTest > authTokenService.genAccessToken(member); authTokenService.payload(accessToken);`
+
+### 커밋 075: `AuthTokenService`가 엑세스 토큰에 `name`을 넣고 꺼냄 (86강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/service/AuthTokenService.java` | `genAccessToken`이 payload에 `name`을 추가하고, `payload`가 돌려주는 `Map`에도 `name`을 담음 |
+
+074에서 고친 `t4`의 요구를 구현합니다. 이제 로그인할 때 발급되는 엑세스 토큰에 회원 이름이 들어갑니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 075 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `AuthTokenService.java`**
+
+```java
+18      String genAccessToken(Member member) {
+19          long id = member.getId();
+20          String username = member.getUsername();
+21          String name = member.getName();
+22
+23          return Ut.jwt.toString(
+24                  secret,
+25                  expireSeconds,
+26                  Map.of("id", id, "username", username, "name", name)
+27          );
+28      }
+29
+30      Map<String, Object> payload(String accessToken) {
+31          Map<String, Object> parsedPayload = Ut.jwt.payload(secret, accessToken);
+32
+33          if (parsedPayload == null) return null;
+34
+35          int id = (int) parsedPayload.get("id");
+36          String username = (String) parsedPayload.get("username");
+37          String name = (String) parsedPayload.get("name");
+38
+39          return Map.of("id", id, "username", username, "name", name);
+40      }
+```
+
+- **[21]** `Member.getName()`은 `nickname`을 돌려줍니다(18강의 `MemberDto`와 같은 이름 규칙). 토큰에는 `name`이라는 키로 넣습니다.
+- **[26]** payload `Map`에 `"name", name` 한 쌍이 추가되었습니다. `Map.of(키1, 값1, 키2, 값2, ...)` 형태이므로 키와 값을 번갈아 적습니다. 이 `Map`이 JWT의 claims가 됩니다(66강의 `Ut.jwt.toString`).
+- **[37]** 토큰을 풀 때도 `name`을 꺼냅니다. claims 값은 `Object`로 나오므로 `(String)`으로 형변환합니다.
+- **[39]** 돌려주는 `Map`에도 `name`을 넣습니다. 72강에서 본 것처럼 이 메서드는 토큰의 claims를 그대로 넘기지 않고 필요한 키만 골라 새 `Map`을 만들기 때문에, 여기에 추가하지 않으면 토큰 안에 `name`이 있어도 바깥에서는 보이지 않습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (31개)
