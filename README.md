@@ -143,6 +143,7 @@
 | `106` | apiKey와 accessToken이 둘 다 없으면 필터 통과 (110강) |
 | `107` | 필터에서 accessToken 또는 apiKey로 인증 수행 (111강) |
 | `108` | 필터에서 ServiceException을 직접 JSON 응답으로 처리 (112강) |
+| `109` | 필터에서 인증 결과를 SecurityContextHolder에 저장 (114강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -8444,5 +8445,122 @@ Relying upon circular references is discouraged and they are prohibited by defau
 |---|---|---|
 | apiKey가 틀림 | `Authorization: Bearer wrong-api-key` | `401`, `{"resultCode": "401-3", "msg": "API 키가 유효하지 않습니다."}` (필터에서 응답, 컨트롤러 미도달) |
 | 헤더 형식이 틀림 | `Authorization: xxx` | `401`, `{"resultCode": "401-2", "msg": "Authorization 헤더가 Bearer 형식이 아닙니다."}` (필터에서 응답) |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (37개)
+
+## 113강: `UsernamePasswordAuthenticationFilter`보다 `CustomAuthenticationFilter`가 먼저 작동해야 하는 이유 (커밋 없음)
+
+코드는 바꾸지 않습니다. 105강에서 `addFilterBefore`로 우리 필터를 `UsernamePasswordAuthenticationFilter` 바로 앞에 끼워 넣었는데, 왜 하필 그 자리인지 정리합니다. 강의 노트는 시큐리티의 기본 작동 방식과 우리가 원하는 작동 방식을 나란히 보여 줍니다.
+
+| 스프링 시큐리티 기본 작동 방식 | 우리가 원하는 작동 방식 |
+|---|---|
+| 1. 사용자 요청 | 1. 사용자 요청 |
+| | 2. **`CustomAuthenticationFilter`** (추가됨): 우리 방식(apiKey, 엑세스 토큰)으로 일단 인증하고, 그 인증정보를 시큐리티가 이해할 수 있는 방식으로 바꿔 어딘가에 저장 |
+| 2. `UsernamePasswordAuthenticationFilter`: 인증 | 3. `UsernamePasswordAuthenticationFilter`: 인증. 하지만 이전 단계에서 이미 인증되었다면 패스 |
+| 3. `FilterSecurityInterceptor`: 인가 | 4. `FilterSecurityInterceptor`: 인가 |
+| 4. 컨트롤러 액션 메서드 | 5. 컨트롤러 액션 메서드 |
+
+- `UsernamePasswordAuthenticationFilter`는 시큐리티가 기본으로 쓰는 인증 필터입니다. 이 필터는 **우리의 인증방식(apiKey, 엑세스 토큰)을 모릅니다.** 그래서 우리 입장에서는 이 필터가 작동하지 않아야 합니다.
+- 그렇다고 이 필터를 없애는 것이 아니라, 그 **앞에서** 우리 필터가 먼저 인증을 끝내 둡니다. 이미 인증된 요청이면 `UsernamePasswordAuthenticationFilter`는 그냥 지나갑니다.
+- 인증이 끝난 뒤의 인가(`FilterSecurityInterceptor`)는 시큐리티가 맡습니다. 인가가 제대로 되려면 시큐리티가 "이 요청을 보낸 사람이 누구인지" 알아야 하므로, 우리 필터에서 인증 결과를 시큐리티가 알아듣는 형태로 넘겨 주어야 합니다.
+
+111~112강까지 우리 필터는 2번 칸의 앞부분(우리 방식으로 인증)만 합니다. 찾은 `member`를 어디에도 넘기지 않으므로 시큐리티는 여전히 이 요청이 누구의 요청인지 모릅니다. 노트에도 "어딘가에 저장" 부분은 "아직 이 부분은 진행하지 않음"이라고 되어 있고, 이 작업을 114강에서 합니다.
+
+## 114강: 우리 방식으로 인증에 성공했다면 그 사실을 시큐리티에게 알려 주기
+
+111강부터 `CustomAuthenticationFilter`는 apiKey나 엑세스 토큰으로 회원(`Member`)을 찾아냅니다. 하지만 **시큐리티는 `Member`를 모릅니다.** 우리 방식으로 인증(신원확인)에 성공했더라도 시큐리티는 그 사실을 이해하지 못하므로, 우리가 수동으로 시큐리티에게 알려 줘야 합니다. 강의 노트에 따르면 애초에 JWT를 쓰지 않고 시큐리티가 이해하는 방식으로 로그인했다면 이 과정은 필요 없습니다. 113강의 표에서 "시큐리티가 이해할 수 있는 방식으로 어딘가에 저장"하는 부분입니다.
+
+그 "어딘가"가 **SecurityContext**입니다. 강의 노트의 비유로는 학교에 들어올 때 신분증을 보여 주면 경비 아저씨가 "이 학생은 2학년 3반 김철수구나!"라고 적어 두는 노트입니다. 한마디로 "요청이 들어올 때부터 나갈 때까지, 이 요청의 주인이 누구인지 기억해 주는 임시 메모장"입니다.
+
+| 시점 | SecurityContext 상태 |
+|---|---|
+| 요청이 들어오면 | 누가 요청을 보냈는지 아직 모름 |
+| 인증 과정 | 신분증(토큰, apiKey 등)을 확인해서 "이 사람은 김철수"라고 기록 (우리 필터가 할 일) |
+| 인가 과정 | 기록된 정보를 보고 "이 사람이 이 기능을 써도 되는지" 판단 |
+| 요청 처리가 끝나면 | 깨끗하게 비워짐. 다음 요청은 다시 처음부터 |
+
+이렇게 요청마다 따로 기록하고 비우므로, 여러 명이 동시에 요청을 보내도 각자의 SecurityContext가 따로 관리되어 정보가 섞이지 않고, 매 요청마다 "이 사람이 누구인지"를 정확하게 확인할 수 있습니다.
+
+### 커밋 109: 필터에서 인증 결과를 `SecurityContextHolder`에 저장 (114강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/security/CustomAuthenticationFilter.java` | (원본 레포의 뒤늦은 수정 2곳 포함, 아래 참고) 인증된 `member`로 시큐리티의 `User`(`UserDetails`)를 만들고, 이를 담은 `UsernamePasswordAuthenticationToken`(`Authentication`)을 `SecurityContextHolder`에 저장 |
+
+필터가 찾아낸 회원을 이제 시큐리티에게 알려 줍니다. 이 코드 이후로 시큐리티는 이 요청을 "인증된 사용자의 요청"으로 봅니다. `SecurityConfig`는 여전히 모든 요청을 허용하고 컨트롤러도 여전히 `Rq.getActor`를 쓰므로, API의 응답은 바뀌지 않습니다.
+
+> **참고: 강의 원본 레포가 뒤늦게 고친 부분도 이 커밋에 함께 들어갔습니다.** 강의 원본 레포는 우리 커밋 104~108을 만든 뒤에 지난 태그(108~112)를 수정했습니다. 이미 올린 104~108은 그대로 두었기 때문에, 그 수정분이 이 커밋에 같이 들어옵니다. 두 군데입니다.
+>
+> - **[39]** 오류 응답의 `setContentType`이 `"application/json"`에서 `"application/json;charset=UTF-8"`로 바뀌었습니다. 커밋 108 설명에서 "charset이 빠져 있다(강의 원본 그대로)"고 적은 부분을 원본이 고친 것입니다. 한글 `msg`가 깨지지 않습니다.
+> - **[69]** `Authorization` 헤더 값이 `Bearer` 한 단어뿐이면 뒤에 공백을 하나 붙입니다. 그러면 바로 아래의 `Bearer ` 형식 검사를 통과하고, 잘라낸 apiKey는 빈 문자열이 됩니다.
+>
+> 원본은 이 밖에도 우리 커밋 004~049 시점의 코드(`@ManyToOne(fetch = LAZY)`, `BaseEntity.equals`)를 고쳤습니다. 이 부분은 원래부터 원본의 053 태그 이후에 들어 있던 내용이라, 우리 레포에는 커밋 050부터 들어 있습니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 109 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `CustomAuthenticationFilter.java`**
+
+```java
+ 13  import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+ 14  import org.springframework.security.core.Authentication;
+ 15  import org.springframework.security.core.context.SecurityContextHolder;
+ 16  import org.springframework.security.core.userdetails.User;
+ 17  import org.springframework.security.core.userdetails.UserDetails;
+...
+110          if (member == null) {
+111              member = memberService
+112                      .findByApiKey(apiKey)
+113                      .orElseThrow(() -> new ServiceException("401-3", "API 키가 유효하지 않습니다."));
+114          }
+115
+116          if (isAccessTokenExists && !isAccessTokenValid) {
+117              String actorAccessToken = memberService.genAccessToken(member);
+118
+119              rq.setCookie("accessToken", actorAccessToken);
+120              rq.setHeader("Authorization", actorAccessToken);
+121          }
+122
+123          UserDetails user = new User(
+124                  member.getUsername(),
+125                  "",
+126                  List.of()
+127          );
+128
+129          Authentication authentication = new UsernamePasswordAuthenticationToken(
+130                  user,
+131                  user.getPassword(),
+132                  user.getAuthorities()
+133          );
+134
+135          // 이 시점 이후부터는 시큐리티가 이 요청을 인증된 사용자의 요청이다.
+136          SecurityContextHolder
+137                  .getContext()
+138                  .setAuthentication(authentication);
+139
+140          filterChain.doFilter(request, response);
+141      }
+```
+
+- **[13~17]** 이번에 쓰는 시큐리티 클래스들입니다. 모두 `spring-boot-starter-security`(96강)에 들어 있습니다.
+- **[110~121]** 111강의 코드입니다. 여기까지 왔다면 `member`에는 엑세스 토큰이나 apiKey로 확인된 회원이 들어 있습니다(실패했다면 [113]에서 예외가 나 112강의 `catch`로 갔습니다).
+- **[123~127]** **1단계: 시큐리티가 아는 사용자 객체로 바꾸기.** 시큐리티는 `Member`를 모르므로, 시큐리티가 아는 사용자 형식인 `UserDetails`로 바꿉니다.
+  - `UserDetails`는 시큐리티가 "사용자 정보"로 다루는 인터페이스이고, `User`는 시큐리티가 기본으로 제공하는 그 구현 클래스입니다. 변수 타입을 인터페이스(`UserDetails`)로 두었습니다.
+  - `User`의 생성자 인자는 순서대로 username, 비밀번호, 권한 목록입니다.
+  - 비밀번호는 빈 문자열(`""`)입니다. 인증은 이미 우리 방식으로 끝났으므로 시큐리티가 비밀번호를 확인할 일이 없습니다(116강에서 자세히 봅니다).
+  - 권한 목록은 아직 빈 리스트(`List.of()`)입니다. 관리자 권한은 118강에서 넣습니다.
+- **[129~133]** **2단계: 인증 정보(`Authentication`)로 감싸기.** `Authentication`은 시큐리티가 "이 요청의 인증 결과"로 다루는 인터페이스이고, `UsernamePasswordAuthenticationToken`은 그 구현 클래스입니다. 인자는 순서대로 주체(principal, 누구인가 → `user`), 자격 증명(credentials, 비밀번호 → `""`), 권한 목록입니다. 이름에 "UsernamePassword"가 들어 있지만, 여기서는 username·password로 로그인하는 데 쓰는 것이 아니라 "인증된 사용자 정보를 담는 그릇"으로 씁니다.
+- **[136~138]** **3단계: SecurityContext에 기록하기.** `SecurityContextHolder.getContext()`로 지금 요청의 SecurityContext(114강의 "임시 메모장")를 꺼내고, `setAuthentication`으로 [129]의 인증 정보를 적어 넣습니다. [135]의 주석대로 이 시점 이후로 시큐리티는 이 요청을 인증된 사용자의 요청으로 봅니다. `SecurityContextHolder`는 정적 메서드로 어디서든 꺼낼 수 있으므로, 같은 요청 안에서 뒤에 실행되는 시큐리티 필터나 컨트롤러도 같은 정보를 볼 수 있습니다.
+- **[140]** 인증 정보를 기록한 뒤 다음 필터로 넘깁니다. 113강의 표대로 다음은 `UsernamePasswordAuthenticationFilter`이고, 이미 인증된 요청이므로 그냥 지나갑니다.
+- 인증정보가 없는 요청(110강의 분기)은 이 코드까지 오지 않으므로 SecurityContext에 아무것도 기록되지 않습니다. 시큐리티 입장에서는 "로그인하지 않은 요청"입니다.
+
+| 경우 | 요청 | SecurityContext |
+|---|---|---|
+| 인증정보 없음 | 헤더·쿠키 없음 | 비어 있음 (110강 분기에서 통과) |
+| 엑세스 토큰 또는 apiKey로 인증 성공 | `Authorization: Bearer {apiKey} {accessToken}` 등 | `User(username, "", 권한 없음)`이 담긴 `Authentication` 저장 |
+| apiKey가 틀림 | `Authorization: Bearer wrong-api-key` | 저장 전에 `401-3` 응답 (112강) |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (37개)
