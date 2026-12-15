@@ -154,6 +154,7 @@
 | `117` | 글 쓰기 비로그인 테스트에서 handler 검사 제거 (120강) |
 | `118` | 글 단건조회를 로그인한 사람만 가능하게 (121강) |
 | `119` | 글 단건조회를 다시 누구나 가능하게 원상복구 (121강) |
+| `120` | Rq.getActor 인증 로직 제거, 필터에서 actor 저장 (122강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -9275,5 +9276,115 @@ SecurityContext에 저장되는 인증 정보에 "관리자인가"가 권한으�
 ```
 
 - **[26]** 다시 넣은 줄입니다. `GET /api/v1/posts/1` 같은 글 단건조회가 이 규칙에 먼저 걸려 `permitAll`로 허용되므로, 아래쪽 `/api/*/**` `authenticated()` 규칙까지 내려가지 않습니다. 116에서 설명한 규칙 그대로입니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (37개)
+
+## 122강: `Rq.getActor`의 자체 인증 제거, 필터에서 인증한 회원을 `Rq`에 저장
+
+111강에서 필터에 인증 코드를 넣을 때, 그 로직이 `Rq.getActor`와 **중복**되며 나중에 `Rq.getActor` 쪽을 제거할 예정이라고 했습니다. 지금까지는 로그인이 필요한 요청 하나에 대해 `CustomAuthenticationFilter`가 한 번, 액션 메서드 안의 `rq.getActor()`가 또 한 번, 헤더·쿠키에서 apiKey와 엑세스 토큰을 꺼내 회원을 알아냈습니다.
+
+120강부터는 `rq.getActor()`를 부르는 액션 메서드(글·댓글 쓰기·수정·삭제, 내 정보)가 모두 `authenticated()` 규칙 아래에 있으므로, 액션 메서드가 실행되었다면 필터가 이미 인증을 마친 것입니다. 그래서 `Rq.getActor`는 더 이상 스스로 인증할 필요가 없습니다. 필터가 인증에 성공한 회원을 `Rq`의 `actor` 필드에 넣어 두고, 액션 메서드는 그것을 꺼내 쓰기만 하면 됩니다.
+
+강의 노트는 이때 `Rq`에 `@RequestScope`를 다는 것이 **필수**라고 짚습니다. `Rq`에 `actor` 변수가 생겼고, 이 변수는 **요청마다 따로** 존재해야 하기 때문입니다. 스프링 빈은 기본적으로 애플리케이션 전체에 객체가 하나뿐이어서, 그대로 두면 여러 요청이 같은 `actor` 필드를 함께 쓰게 됩니다.
+
+### 커밋 120: `Rq.getActor`의 인증 로직 제거, 필터에서 `rq.setActor`로 저장 (122강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/rq/Rq.java` | 헤더·쿠키에서 인증정보를 꺼내 회원을 알아내던 `getActor()` 메서드 전체와 `MemberService` 필드 삭제. 대신 `@Getter`, `@Setter`를 붙인 `actor` 필드 추가. 클래스에 `@RequestScope` 추가 |
+| `src/main/java/com/back/global/security/CustomAuthenticationFilter.java` | 인증에 성공한 회원을 `rq.setActor(member)`로 `Rq`에 저장하는 한 줄 추가 |
+
+인증은 이제 요청당 필터에서 딱 한 번만 합니다. 컨트롤러의 `rq.getActor()` 호출은 그대로 두어도 되므로 컨트롤러 코드는 바뀌지 않습니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 120 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Rq.java`**
+
+```java
+ 1  package com.back.global.rq;
+ 2
+ 3  import com.back.domain.member.member.entity.Member;
+ 4  import jakarta.servlet.http.Cookie;
+ 5  import jakarta.servlet.http.HttpServletRequest;
+ 6  import jakarta.servlet.http.HttpServletResponse;
+ 7  import lombok.Getter;
+ 8  import lombok.RequiredArgsConstructor;
+ 9  import lombok.Setter;
+10  import org.springframework.stereotype.Component;
+11  import org.springframework.web.context.annotation.RequestScope;
+12
+13  import java.util.Arrays;
+14  import java.util.Optional;
+15
+16  @RequestScope
+17  @Component
+18  @RequiredArgsConstructor
+19  public class Rq {
+20      private final HttpServletRequest req;
+21      private final HttpServletResponse resp;
+22
+23      @Getter
+24      @Setter
+25      private Member actor;
+26
+27      public String getHeader(String name, String defaultValue) {
+```
+
+- **[25]** `getActor()` 메서드가 있던 자리에 `Member actor` 필드가 들어갔습니다. 지워진 `getActor()`는 약 55줄짜리 메서드로, 하던 일은 다음과 같습니다.
+  1. `Authorization` 헤더가 있으면 `Bearer` 형식인지 보고(아니면 `401-2`) apiKey와 엑세스 토큰을 나누고, 없으면 쿠키에서 꺼냄
+  2. apiKey가 비어 있으면 `401-1`(`로그인 후 이용해주세요.`)
+  3. 엑세스 토큰이 유효하면 토큰 안의 `id`, `username`, `name`으로 `Member`를 만들고, 아니면 apiKey로 DB에서 회원을 찾음(없으면 `401-3`)
+  4. 엑세스 토큰이 왔는데 유효하지 않았다면 새로 발급해 쿠키와 헤더에 실어 줌
+
+  이 과정은 111강부터 `CustomAuthenticationFilter.work`가 똑같이 하고 있었습니다. 그래서 `Rq`에서는 지우고, 필터가 알아낸 결과(`Member`)만 받아 둡니다.
+- **[23~24]** 롬복의 `@Getter`, `@Setter`를 필드에 붙이면 `getActor()`, `setActor(Member)` 메서드가 자동으로 만들어집니다.
+  - 자동으로 만들어진 `getActor()`는 이름과 반환 타입이 지운 메서드와 같습니다. 그래서 `ApiV1PostController`, `ApiV1PostCommentController`, `ApiV1MemberController`의 `rq.getActor()` 호출을 하나도 고치지 않아도 됩니다. 다만 이제는 인증을 하지 않고 필드 값을 돌려주기만 합니다.
+  - `setActor`는 ② 필터에서 씁니다.
+- **[16]** `@RequestScope`는 이 빈을 **HTTP 요청마다 새로 만들고, 요청이 끝나면 버리라**는 뜻입니다.
+  - 스프링 빈은 따로 정하지 않으면 애플리케이션 전체에 객체가 하나뿐(싱글톤)이고, 모든 요청이 그 하나를 함께 씁니다. 지금까지 `Rq`는 `req`, `resp`만 들고 있어 문제가 없었지만, 이제는 "이번 요청을 보낸 회원"인 `actor`를 필드에 저장합니다. 싱글톤이면 A의 요청이 넣어 둔 `actor`를 동시에 처리 중인 B의 요청이 덮어쓰거나 읽을 수 있습니다.
+  - `@RequestScope`를 붙이면 요청마다 `Rq`가 따로 있으므로 `actor`도 요청마다 따로 있습니다. 강의 노트가 "필수"라고 한 이유입니다. 114강의 `SecurityContext`가 요청마다 따로 관리되는 것과 같은 성격입니다.
+- **[20~21]** `private final MemberService memberService;` 필드를 지웠습니다. DB 조회와 토큰 해석은 필터만 하므로 `Rq`는 더 이상 `MemberService`가 필요 없습니다. 같은 이유로 `MemberService`, `ServiceException`, `Map` import도 지웠습니다.
+
+**② `CustomAuthenticationFilter.java`**
+
+```java
+112          if (member == null) {
+113              member = memberService
+114                      .findByApiKey(apiKey)
+115                      .orElseThrow(() -> new ServiceException("401-3", "API 키가 유효하지 않습니다."));
+116          }
+117
+118          if (isAccessTokenExists && !isAccessTokenValid) {
+119              String actorAccessToken = memberService.genAccessToken(member);
+120
+121              rq.setCookie("accessToken", actorAccessToken);
+122              rq.setHeader("Authorization", actorAccessToken);
+123          }
+124
+125          rq.setActor(member);
+126
+127          Collection<? extends GrantedAuthority> authorities = member.isAdmin() ?
+128                  List.of(new SimpleGrantedAuthority("ROLE_ADMIN")) : List.of();
+...
+144          SecurityContextHolder
+145                  .getContext()
+146                  .setAuthentication(authentication);
+147
+148          filterChain.doFilter(request, response);
+```
+
+- **[125]** 새로 넣은 줄입니다. [112~123]까지 와서 인증에 성공한 `member`를 `Rq`에 저장합니다. 이후 같은 요청 안에서 액션 메서드가 `rq.getActor()`를 부르면 이 `member`를 받습니다.
+  - 엑세스 토큰이 유효했다면 `member`는 토큰 안의 `id`, `username`, `name`만 담은 객체이고, 아니면 DB에서 찾은 회원입니다. 지운 `Rq.getActor()`가 돌려주던 것과 같습니다.
+- **[127~146]** 같은 `member`로 시큐리티용 `SecurityUser`와 `Authentication`을 만들어 `SecurityContextHolder`에 넣는 부분은 그대로입니다(114~118강). 즉 인증 결과를 **시큐리티용(`SecurityContextHolder`)** 과 **우리 코드용(`Rq.actor`)** 두 곳에 함께 남깁니다.
+- 인증정보가 없는 요청은 [125]까지 오지 않으므로 `actor`는 `null`인 채로 남습니다. 하지만 `rq.getActor()`를 부르는 액션 메서드는 모두 116의 `/api/*/**` `authenticated()` 규칙 아래에 있어서, 인증되지 않은 요청은 그 전에 시큐리티가 `401-1`로 막습니다. 그래서 지운 `getActor()`의 `401-1` 체크도 필요 없어졌습니다.
+
+| 경우 | 요청 | 119까지 | 120부터 |
+|---|---|---|---|
+| 글 쓰기, 로그인함 | `POST /api/v1/posts`, `Authorization: Bearer {apiKey}` | 필터에서 인증, `write` 안의 `rq.getActor()`에서 한 번 더 인증 | 필터에서만 인증, `rq.getActor()`는 저장된 회원을 돌려줌 |
+| 글 쓰기, 로그인 안 함 | `POST /api/v1/posts`, 인증정보 없음 | 시큐리티가 401, `401-1` | 같음 |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (37개)
