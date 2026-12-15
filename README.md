@@ -147,6 +147,7 @@
 | `110` | User를 상속해 id·name을 담는 SecurityUser 추가 (115강) |
 | `111` | 관리자면 ROLE_ADMIN 권한을 담아 시큐리티에 전달 (118강) |
 | `112` | 관리자 API에 ADMIN 권한 규칙 추가 (119강) |
+| `113` | 관리자 API 권한 없음 테스트에서 handler 검사 제거 (119강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -8816,6 +8817,72 @@ SecurityContext에 저장되는 인증 정보에 "관리자인가"가 권한으�
 | 관리자 | `GET /api/v1/adm/members`, `Authorization: Bearer {admin의 apiKey}` | [24] 통과, `getItems` 실행 |
 | 일반 회원 | `GET /api/v1/adm/members`, `Authorization: Bearer {user1의 apiKey}` | [24]에서 거절, 액션 메서드 실행 안 됨 |
 | 관리자용이 아닌 API | `GET /api/v1/posts` | [25]에서 허용 (이전과 같음) |
+
+**테스트 결과**: `./gradlew test` 37개 중 2개 실패
+
+- 실패: `ApiV1AdmMemberControllerTest > 다건조회, without permission`
+- 실패: `ApiV1AdmMemberControllerTest > 단건조회, without permission`
+
+### 커밋 113: 관리자 API 권한 없음 테스트에서 `handler()` 검사 제거 (119강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/member/member/controller/ApiV1AdmMemberControllerTest.java` | `t3`(다건조회, without permission), `t4`(단건조회, without permission)에서 처리한 컨트롤러·메서드를 검사하는 `handler()` 두 줄씩 삭제 |
+
+강의 노트의 커밋 제목대로 "이제 관리자가 아니라면 관리자용 액션메서드에 진입하지 못하고 입구컷 당함"을 테스트에 반영합니다. 112강의 `t11`과 같은 이유입니다. 요청이 컨트롤러까지 가지 않으므로 "어느 컨트롤러의 어느 메서드가 처리했는지"는 더 이상 검사할 수 없습니다.
+
+남은 검사(403, `403-1`, `권한이 없습니다.`)는 그대로입니다. 시큐리티가 거절할 때의 응답 본문은 아직 우리 형식이 아니므로, 이 커밋에서도 두 테스트는 계속 깨집니다. 114에서 응답 형식을 맞춥니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 113 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1AdmMemberControllerTest.java`**
+
+```java
+ 64      @Test
+ 65      @DisplayName("다건조회, without permission")
+ 66      void t3() throws Exception {
+ 67          Member actor = memberService.findByUsername("user1").get();
+ 68          String actorApiKey = actor.getApiKey();
+ 69
+ 70          ResultActions resultActions = mvc
+ 71                  .perform(
+ 72                          get("/api/v1/adm/members")
+ 73                                  .header("Authorization", "Bearer " + actorApiKey)
+ 74                  )
+ 75                  .andDo(print());
+ 76
+ 77          resultActions
+ 78                  .andExpect(status().isForbidden())
+ 79                  .andExpect(jsonPath("$.resultCode").value("403-1"))
+ 80                  .andExpect(jsonPath("$.msg").value("권한이 없습니다."));
+ 81      }
+...
+112      @Test
+113      @DisplayName("단건조회, without permission")
+114      void t4() throws Exception {
+...
+120          ResultActions resultActions = mvc
+121                  .perform(
+122                          get("/api/v1/adm/members/" + id)
+123                                  .header("Authorization", "Bearer " + actorApiKey)
+124                  )
+125                  .andDo(print());
+126
+127          resultActions
+128                  .andExpect(status().isForbidden())
+129                  .andExpect(jsonPath("$.resultCode").value("403-1"))
+130                  .andExpect(jsonPath("$.msg").value("권한이 없습니다."));
+131      }
+```
+
+- **[67~75]** 관리자가 아닌 `user1`의 apiKey를 `Authorization: Bearer {apiKey}` 헤더에 실어 관리자용 회원 목록을 요청합니다. 필터가 `user1`로 인증하지만 `ROLE_ADMIN` 권한은 없으므로 112의 `hasRole("ADMIN")` 규칙에서 거절됩니다.
+- **[77]** 이 줄 바로 아래에 있던 `handler().handlerType(ApiV1AdmMemberController.class)`, `handler().methodName("getItems")` 두 줄을 지웠습니다. 액션 메서드가 실행되지 않으니 처리한 핸들러가 없기 때문입니다.
+- **[78~80]** 응답 검사는 그대로 남깁니다. 시큐리티가 막더라도 클라이언트가 받는 응답은 지금까지와 같아야 한다는 뜻입니다. 이 기대에 맞는 응답을 시큐리티가 내도록 만드는 것이 114입니다.
+- **[112~131]** `t4`(회원 단건조회)도 같은 이유로 [127] 아래의 `handler()` 두 줄(`getItem`)을 지웠습니다.
 
 **테스트 결과**: `./gradlew test` 37개 중 2개 실패
 
