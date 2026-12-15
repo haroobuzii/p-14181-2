@@ -150,6 +150,7 @@
 | `113` | 관리자 API 권한 없음 테스트에서 handler 검사 제거 (119강) |
 | `114` | 시큐리티 인증·인가 실패 응답을 401-1, 403-1 JSON으로 (119강) |
 | `115` | 관리자 컨트롤러의 수동 권한 체크 코드 제거 (119강) |
+| `116` | /api/ 요청은 로그인 필수, 공개 API만 permitAll (120강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -9063,3 +9064,85 @@ SecurityContext에 저장되는 인증 정보에 "관리자인가"가 권한으�
 | 3. (메서드 안에서) `rq.getActor()`, `isAdmin()`으로 한 번 더 체크 | 3. `ApiV1AdmPostController::count` 실행 |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (37개)
+
+## 120강: 로그인하지 않은 요청은 시큐리티가 입구컷
+
+119강에서는 관리자 권한 체크를 시큐리티로 옮겼습니다. 이번에는 **로그인했는지(인증되었는지)** 체크도 옮깁니다. 지금까지는 `SecurityConfig`의 `/**` 규칙이 관리자용이 아닌 모든 요청을 허용했기 때문에, 로그인이 필요한 API(글 쓰기·수정·삭제, 댓글 쓰기·수정·삭제, 내 정보)는 액션 메서드 안의 `rq.getActor()`가 직접 `401-1`을 던져 막았습니다.
+
+이번 강에서는 규칙을 반대로 뒤집습니다. `/api/` 아래 요청은 기본적으로 **인증된 사용자만** 허용하고, 로그인 없이도 써야 하는 API(글·댓글 조회, 로그인·로그아웃, 회원가입)만 골라서 `permitAll`로 열어 둡니다. 이제 로그인하지 않은 사람의 요청은 액션 메서드에 들어가지도 못하고, 119강에서 만든 `authenticationEntryPoint`가 `401-1`로 응답합니다.
+
+커밋은 두 개입니다. 116에서 규칙을 바꾸고, 117에서 그에 맞게 테스트를 고칩니다.
+
+### 커밋 116: `/api/*/**`는 로그인 필수, 공개 API만 `permitAll` (120강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/security/SecurityConfig.java` | 공개 API(글·댓글 `GET`, 로그인·로그아웃, 회원가입 `POST`)를 `permitAll`로 나열하고, 그 밖의 `/api/*/**`는 `authenticated()`, 나머지 요청은 모두 `permitAll`로 변경. `/favicon.ico`, `/h2-console/**`, `/**` 규칙 삭제 |
+
+강의 노트의 커밋 제목대로 "시큐리티에서 선언적으로 인가 처리(인증된 사용자인지 체크)"합니다. 로그인이 필요한 API를 로그인하지 않고 부르면 이제 시큐리티가 `401-1`로 막습니다.
+
+이 커밋에서는 `ApiV1PostControllerTest`의 `글 쓰기, without authorization header`(`t10`)가 깨집니다. 이 테스트는 인증정보 없이 글 쓰기를 요청하고, 요청을 `ApiV1PostController`의 `write`가 처리했는지(`handler()`)도 검사합니다. 응답(401, `401-1`, `로그인 후 이용해주세요.`)은 119강의 `authenticationEntryPoint`가 똑같이 내 주지만, 요청이 액션 메서드에 도착하지 않으므로 `handler()` 검사가 맞지 않습니다. 117에서 고칩니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 116 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `SecurityConfig.java`**
+
+```java
+ 6  import org.springframework.http.HttpMethod;
+...
+21                  .authorizeHttpRequests(
+22                          auth -> auth
+23                                  .requestMatchers(
+24                                          HttpMethod.GET,
+25                                          "/api/*/posts",
+26                                          "/api/*/posts/{id:\\d+}",
+27                                          "/api/*/posts/{postId:\\d+}/comments",
+28                                          "/api/*/posts/{postId:\\d+}/comments/{id:\\d+}"
+29                                  ).permitAll()
+30                                  .requestMatchers(
+31                                          "/api/*/members/login",
+32                                          "/api/*/members/logout"
+33                                  ).permitAll()
+34                                  .requestMatchers(
+35                                          HttpMethod.POST,
+36                                          "/api/*/members"
+37                                  ).permitAll()
+38                                  .requestMatchers("/api/*/adm/**").hasRole("ADMIN")
+39                                  .requestMatchers("/api/*/**").authenticated()
+40                                  .anyRequest().permitAll()
+41                  )
+```
+
+- **[6]** `HttpMethod`는 `GET`, `POST` 같은 HTTP 메서드를 나타내는 스프링의 상수 모음입니다. [24], [35]에서 씁니다.
+- **[23~29]** 글·댓글 **조회**는 로그인하지 않아도 됩니다.
+  - `requestMatchers(HttpMethod.GET, 경로...)`처럼 첫 인자로 HTTP 메서드를 주면, 경로가 맞고 **메서드도 `GET`인 요청**에만 이 규칙이 적용됩니다. 같은 `/api/v1/posts/1`이라도 `PUT`(수정)이나 `DELETE`(삭제)는 여기에 걸리지 않고 아래 [39]로 내려가 로그인이 필요해집니다. 경로는 여러 개를 이어 적을 수 있습니다.
+  - `{id:\\d+}`는 **경로 변수에 정규식 조건**을 붙인 것입니다. `{이름:정규식}` 형식이고, 자바 문자열 안이라 역슬래시를 두 번 적은 `\\d+`는 정규식 `\d+`, 즉 "숫자 한 개 이상"입니다. 그래서 `/api/v1/posts/1`은 맞고 `/api/v1/posts/abc`는 맞지 않습니다.
+  - 순서대로 글 목록, 글 단건, 댓글 목록, 댓글 단건 조회입니다.
+- **[30~33]** 로그인과 로그아웃은 메서드를 지정하지 않았으므로 어떤 HTTP 메서드든 허용합니다. 로그인은 인증정보를 받기 위해 하는 것이니 당연히 로그인 없이 부를 수 있어야 합니다.
+- **[34~37]** 회원가입(`POST /api/v1/members`)도 로그인 없이 부를 수 있어야 합니다. 같은 주소라도 메서드가 `POST`일 때만 허용합니다.
+- **[38]** 119강의 관리자 규칙은 그대로 둡니다. 아래 [39]보다 위에 있어야 관리자용 API가 이 규칙에 걸립니다.
+- **[39]** 위의 규칙에 걸리지 않은 **나머지 `/api/` 요청은 모두 인증이 필요**합니다. `authenticated()`는 `SecurityContextHolder`에 인증된 `Authentication`이 있어야 통과한다는 뜻이고, 그것은 114강부터 `CustomAuthenticationFilter`가 apiKey나 엑세스 토큰으로 인증에 성공했을 때 넣어 줍니다. 인증정보가 없으면 119강의 `authenticationEntryPoint`가 401 `401-1`로 응답합니다.
+  - 글 쓰기·수정·삭제, 댓글 쓰기·수정·삭제, `GET /api/v1/members/me`가 여기에 해당합니다.
+- **[40]** `/api/`가 아닌 요청(홈 화면, `/h2-console/**`, `/favicon.ico` 등)은 모두 허용합니다.
+  - 그래서 115까지 있던 `/favicon.ico`, `/h2-console/**` 허용 규칙은 이 줄에 포함되므로 지웠습니다.
+  - 115까지는 `/**`로 모두 허용하고 `anyRequest().authenticated()`가 뒤에 붙어 있어 실제로는 쓰이지 않았습니다(97강). 이번에는 반대로 "`/api/`는 기본적으로 잠그고, 필요한 것만 연다"는 방식이 되었습니다. 새 API를 추가했는데 규칙을 깜빡해도 로그인 없이 열려 버리지 않으므로 더 안전합니다.
+
+| 경우 | 요청 | 결과 |
+|---|---|---|
+| 글 목록·단건 조회 | `GET /api/v1/posts`, `GET /api/v1/posts/1`, 인증정보 없음 | [23~29]에서 허용 |
+| 로그인 | `POST /api/v1/members/login`, 인증정보 없음 | [30~33]에서 허용 |
+| 회원가입 | `POST /api/v1/members`, 인증정보 없음 | [34~37]에서 허용 |
+| 글 쓰기, 로그인 안 함 | `POST /api/v1/posts`, 인증정보 없음 | [39]에서 거절, 401, `401-1`, `로그인 후 이용해주세요.` |
+| 글 쓰기, 로그인함 | `POST /api/v1/posts`, `Authorization: Bearer {apiKey}` | [39] 통과, `write` 실행 |
+| 내 정보, 로그인 안 함 | `GET /api/v1/members/me`, 인증정보 없음 | [39]에서 거절, 401, `401-1` |
+| API가 아닌 요청 | `GET /h2-console` | [40]에서 허용 |
+
+액션 메서드 안의 `rq.getActor()`는 아직 그대로 있고, 거기서도 다시 인증을 합니다. 이 중복은 122강에서 정리합니다.
+
+**테스트 결과**: `./gradlew test` 37개 중 1개 실패
+
+- 실패: `ApiV1PostControllerTest > 글 쓰기, without authorization header`
