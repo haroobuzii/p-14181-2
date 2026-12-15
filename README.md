@@ -151,6 +151,7 @@
 | `114` | 시큐리티 인증·인가 실패 응답을 401-1, 403-1 JSON으로 (119강) |
 | `115` | 관리자 컨트롤러의 수동 권한 체크 코드 제거 (119강) |
 | `116` | /api/ 요청은 로그인 필수, 공개 API만 permitAll (120강) |
+| `117` | 글 쓰기 비로그인 테스트에서 handler 검사 제거 (120강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -9146,3 +9147,49 @@ SecurityContext에 저장되는 인증 정보에 "관리자인가"가 권한으�
 **테스트 결과**: `./gradlew test` 37개 중 1개 실패
 
 - 실패: `ApiV1PostControllerTest > 글 쓰기, without authorization header`
+
+### 커밋 117: 글 쓰기 비로그인 테스트에서 `handler()` 검사 제거 (120강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/post/post/controller/ApiV1PostControllerTest.java` | `t10`(글 쓰기, without authorization header)에서 처리한 컨트롤러·메서드를 검사하는 `handler()` 두 줄 삭제 |
+
+강의 노트의 커밋 제목대로 "이제 로그인 하지 않은 사람의 요청은 액션메서드에 진입조차 할 수 없이 사전에 입구컷 당함"을 테스트에 반영합니다. 113과 같은 이유로, 요청이 컨트롤러까지 가지 않으므로 처리한 핸들러를 검사하는 줄을 지웁니다. 116에서 깨졌던 `t10`을 통과시키는 커밋입니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 117 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1PostControllerTest.java`**
+
+```java
+222      @Test
+223      @DisplayName("글 쓰기, without authorization header")
+224      void t10() throws Exception {
+225          ResultActions resultActions = mvc
+226                  .perform(
+227                          post("/api/v1/posts")
+228                                  .contentType(MediaType.APPLICATION_JSON)
+229                                  .content("""
+230                                          {
+231                                              "title": "제목",
+232                                              "content": "내용"
+233                                          }
+234                                          """)
+235                  )
+236                  .andDo(print());
+237
+238          resultActions
+239                  .andExpect(status().isUnauthorized())
+240                  .andExpect(jsonPath("$.resultCode").value("401-1"))
+241                  .andExpect(jsonPath("$.msg").value("로그인 후 이용해주세요."));
+242      }
+```
+
+- **[225~236]** `Authorization` 헤더도 쿠키도 없이 글 쓰기를 요청합니다. 필터는 인증정보가 없으므로 그냥 통과시키고(110강), 116의 `/api/*/**` `authenticated()` 규칙에서 거절됩니다.
+- **[238]** 이 줄 바로 아래에 있던 `handler().handlerType(ApiV1PostController.class)`, `handler().methodName("write")` 두 줄을 지웠습니다.
+- **[239~241]** 응답 검사는 그대로입니다. 115까지는 `write` 안의 `rq.getActor()`가 이 응답을 만들었고, 이제는 119강의 `authenticationEntryPoint`가 같은 응답을 만듭니다. 응답을 만드는 곳만 바뀌고 클라이언트가 받는 결과는 같습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (37개)
