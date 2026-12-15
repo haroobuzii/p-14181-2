@@ -148,6 +148,7 @@
 | `111` | 관리자면 ROLE_ADMIN 권한을 담아 시큐리티에 전달 (118강) |
 | `112` | 관리자 API에 ADMIN 권한 규칙 추가 (119강) |
 | `113` | 관리자 API 권한 없음 테스트에서 handler 검사 제거 (119강) |
+| `114` | 시큐리티 인증·인가 실패 응답을 401-1, 403-1 JSON으로 (119강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -8888,3 +8889,78 @@ SecurityContext에 저장되는 인증 정보에 "관리자인가"가 권한으�
 
 - 실패: `ApiV1AdmMemberControllerTest > 다건조회, without permission`
 - 실패: `ApiV1AdmMemberControllerTest > 단건조회, without permission`
+
+### 커밋 114: 시큐리티 인증·인가 실패 응답을 `401-1`, `403-1` JSON으로 커스터마이즈 (119강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/security/SecurityConfig.java` | `exceptionHandling` 설정 추가. 인증 실패 시(`authenticationEntryPoint`) 401과 `401-1` JSON, 인가 실패 시(`accessDeniedHandler`) 403과 `403-1` JSON을 직접 씀 |
+
+강의 노트의 커밋 제목대로 "스프링 시큐리티가 인증/인가에 실패했을 때 응답양식을 우리 방식에 맞게 커스터마이즈"합니다. 시큐리티가 요청을 거절할 때도 지금까지 컨트롤러가 돌려주던 것과 같은 모양(`resultCode`, `msg`)의 JSON이 나가게 되어, 112부터 깨져 있던 `t3`, `t4`가 기대하는 응답이 나옵니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 114 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `SecurityConfig.java`**
+
+```java
+34                  .csrf(AbstractHttpConfigurer::disable)
+35                  .addFilterBefore(customAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
+36                  .exceptionHandling(
+37                          exceptionHandling -> exceptionHandling
+38                                  .authenticationEntryPoint(
+39                                          (request, response, authException) -> {
+40                                              response.setContentType("application/json;charset=UTF-8");
+41
+42                                              response.setStatus(401);
+43                                              response.getWriter().write(
+44                                                      """
+45                                                              {
+46                                                                   "resultCode": "401-1",
+47                                                                   "msg": "로그인 후 이용해주세요."
+48                                                              }
+49                                                              """
+50                                              );
+51                                          }
+52                                  )
+53                                  .accessDeniedHandler(
+54                                          (request, response, accessDeniedException) -> {
+55                                              response.setContentType("application/json;charset=UTF-8");
+56
+57                                              response.setStatus(403);
+58                                              response.getWriter().write(
+59                                                      """
+60                                                              {
+61                                                                   "resultCode": "403-1",
+62                                                                   "msg": "권한이 없습니다."
+63                                                              }
+64                                                              """
+65                                              );
+66                                          }
+67                                  )
+68                  );
+```
+
+- **[35]** 끝에 있던 `;`를 지우고 아래로 설정을 이어 붙였습니다. `HttpSecurity`의 설정 메서드는 자기 자신을 돌려주므로 `.`으로 계속 이어 쓸 수 있습니다.
+- **[36~37]** `exceptionHandling`은 **시큐리티가 인증·인가에 실패했을 때 어떻게 응답할지**를 정하는 설정입니다. 다른 설정처럼 람다로 규칙을 적습니다. 112강에서 본 것처럼 필터에서 끝나는 요청은 11강의 `GlobalExceptionHandler`가 처리해 주지 않으므로, 시큐리티가 거절하는 경우의 응답도 여기서 직접 정해야 합니다.
+- **[38~52]** `authenticationEntryPoint`: **인증이 안 된 사람**(로그인하지 않은 요청)이 인증이 필요한 곳에 들어오려 할 때 실행됩니다. 117강의 말로 하면 "이 요청을 보낸 너는 누구니?"에 답하지 못한 경우입니다.
+  - 람다의 세 파라미터는 요청, 응답, 발생한 인증 예외입니다. 여기서는 응답만 씁니다.
+  - [42] HTTP 상태를 `401 Unauthorized`로 정합니다.
+  - [43~50] 112강의 필터와 같이 텍스트 블록으로 JSON 본문을 직접 씁니다. `resultCode`와 `msg`는 지금까지 `Rq.getActor()`가 로그인하지 않은 요청에 던지던 `ServiceException("401-1", "로그인 후 이용해주세요.")`와 같게 맞췄습니다. 그래서 어디에서 막히든 클라이언트는 같은 응답을 받습니다.
+  - 지금 규칙에서 이 경우는 로그인하지 않고 관리자용 API(`/api/*/adm/**`)를 부를 때입니다. 나머지 API는 아직 `/**`로 모두 허용되기 때문입니다. 120강에서 로그인이 필요한 API 전체로 넓어집니다.
+- **[53~67]** `accessDeniedHandler`: **인증은 됐지만 권한이 없는 사람**이 들어오려 할 때 실행됩니다. "너가 누구인지는 알겠는데, 이곳에 갈 권한은 없다"는 경우입니다.
+  - [57] HTTP 상태를 `403 Forbidden`으로 정합니다.
+  - [58~65] 본문은 지금까지 관리자용 액션 메서드가 던지던 `ServiceException("403-1", "권한이 없습니다.")`와 같게 맞췄습니다. `t3`, `t4`가 기대하는 응답이 바로 이것입니다.
+- **[40], [55]** 응답이 JSON이고 문자셋이 UTF-8이라고 알립니다. 본문에 한글(`로그인 후 이용해주세요.`, `권한이 없습니다.`)이 들어가므로 `charset=UTF-8`까지 적어야 클라이언트에서 글자가 깨지지 않습니다.
+- 두 핸들러 모두 응답을 쓴 뒤 다음 단계로 넘기지 않으므로, 요청은 여기서 끝나고 액션 메서드는 실행되지 않습니다.
+
+| 경우 | 요청 | 응답 |
+|---|---|---|
+| 로그인하지 않음 | `GET /api/v1/adm/members`, 인증정보 없음 | 401, `401-1`, `로그인 후 이용해주세요.` ([38~52]) |
+| 일반 회원 | `GET /api/v1/adm/members`, `Authorization: Bearer {user1의 apiKey}` | 403, `403-1`, `권한이 없습니다.` ([53~67]) |
+| 관리자 | `GET /api/v1/adm/members`, `Authorization: Bearer {admin의 apiKey}` | 200, 회원 목록 |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (37개)
