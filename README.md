@@ -153,6 +153,7 @@
 | `116` | /api/ 요청은 로그인 필수, 공개 API만 permitAll (120강) |
 | `117` | 글 쓰기 비로그인 테스트에서 handler 검사 제거 (120강) |
 | `118` | 글 단건조회를 로그인한 사람만 가능하게 (121강) |
+| `119` | 글 단건조회를 다시 누구나 가능하게 원상복구 (121강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -9246,3 +9247,33 @@ SecurityContext에 저장되는 인증 정보에 "관리자인가"가 권한으�
 
 - 실패: `ApiV1PostControllerTest > 글 단건조회`
 - 실패: `ApiV1PostControllerTest > 글 단건조회, 404`
+
+### 커밋 119: 글 단건조회를 다시 누구나 가능하게 원상복구 (121강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/security/SecurityConfig.java` | 118에서 지운 `"/api/*/posts/{id:\\d+}"`를 `GET` `permitAll` 목록에 다시 추가 |
+
+121강의 실험을 끝내고 원상복구합니다. `SecurityConfig.java`는 117과 똑같아지고, 글 상세보기는 다시 로그인 없이 볼 수 있습니다. 118에서 깨졌던 `t4`, `t6`이 기대하는 동작으로 돌아갑니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 119 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `SecurityConfig.java`**
+
+```java
+23                                  .requestMatchers(
+24                                          HttpMethod.GET,
+25                                          "/api/*/posts",
+26                                          "/api/*/posts/{id:\\d+}",
+27                                          "/api/*/posts/{postId:\\d+}/comments",
+28                                          "/api/*/posts/{postId:\\d+}/comments/{id:\\d+}"
+29                                  ).permitAll()
+```
+
+- **[26]** 다시 넣은 줄입니다. `GET /api/v1/posts/1` 같은 글 단건조회가 이 규칙에 먼저 걸려 `permitAll`로 허용되므로, 아래쪽 `/api/*/**` `authenticated()` 규칙까지 내려가지 않습니다. 116에서 설명한 규칙 그대로입니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (37개)
