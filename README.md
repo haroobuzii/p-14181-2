@@ -144,6 +144,7 @@
 | `107` | 필터에서 accessToken 또는 apiKey로 인증 수행 (111강) |
 | `108` | 필터에서 ServiceException을 직접 JSON 응답으로 처리 (112강) |
 | `109` | 필터에서 인증 결과를 SecurityContextHolder에 저장 (114강) |
+| `110` | User를 상속해 id·name을 담는 SecurityUser 추가 (115강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -8562,5 +8563,91 @@ Relying upon circular references is discouraged and they are prohibited by defau
 | 인증정보 없음 | 헤더·쿠키 없음 | 비어 있음 (110강 분기에서 통과) |
 | 엑세스 토큰 또는 apiKey로 인증 성공 | `Authorization: Bearer {apiKey} {accessToken}` 등 | `User(username, "", 권한 없음)`이 담긴 `Authentication` 저장 |
 | apiKey가 틀림 | `Authorization: Bearer wrong-api-key` | 저장 전에 `401-3` 응답 (112강) |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (37개)
+
+## 115강: id와 nickname을 담을 수 있는 `SecurityUser` 추가
+
+114강에서 시큐리티에게 넘긴 사용자 객체는 시큐리티가 기본으로 제공하는 `User` 클래스입니다. 그런데 `User`에는 아이디(`username`), 비밀번호, 권한 목록을 담는 공간만 있고, 우리 회원의 **id와 nickname(이름)을 저장하는 공간이 없습니다.** 그래서 `User`를 상속해 `id`와 `name` 필드를 더한 `SecurityUser` 클래스를 만들고, 필터에서 `User` 대신 `SecurityUser`를 만들어 시큐리티에게 넘깁니다.
+
+강의 노트에는 제목만 있습니다.
+
+### 커밋 110: `User`를 상속해 id·name을 담는 `SecurityUser` 추가 (115강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/security/SecurityUser.java` | 새 파일. 시큐리티의 `User`를 상속하고 `id`, `name` 필드를 추가. 비밀번호는 생성자 안에서 `""`로 고정 |
+| `src/main/java/com/back/global/security/CustomAuthenticationFilter.java` | `new User(...)` 대신 `new SecurityUser(id, username, name, 권한)`으로 사용자 객체 생성. `User` import 삭제 |
+
+SecurityContext에 저장되는 사용자 객체에 회원 id와 이름이 함께 들어가게 됩니다. 저장하는 값만 늘었고 그 값을 읽는 곳은 아직 없으므로, API의 응답은 바뀌지 않습니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 110 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `SecurityUser.java`**
+
+```java
+ 1  package com.back.global.security;
+ 2
+ 3  import lombok.Getter;
+ 4  import org.springframework.security.core.GrantedAuthority;
+ 5  import org.springframework.security.core.userdetails.User;
+ 6
+ 7  import java.util.Collection;
+ 8
+ 9  @Getter
+10  public class SecurityUser extends User {
+11      private final int id;
+12      private final String name;
+13
+14      public SecurityUser(
+15              int id,
+16              String username,
+17              String name,
+18              Collection<? extends GrantedAuthority> authorities
+19      ) {
+20          super(username, "", authorities); // 우리의 시나리오(REST API)에서는 이 객체의 비밀번호 필드를 활용할 일이 없다.
+21          this.id = id;
+22          this.name = name;
+23      }
+24  }
+```
+
+- **[10]** 114강에서 쓴 시큐리티의 `User`를 상속합니다. `User`는 `UserDetails`를 구현하므로 `SecurityUser`도 `UserDetails`이고, 필터의 `UserDetails user = ...` 자리에 그대로 들어갈 수 있습니다. username, 비밀번호, 권한 목록과 그 getter(`getUsername`, `getPassword`, `getAuthorities`)는 부모 `User`가 이미 가지고 있습니다.
+- **[11~12]** `User`에 없는 회원 id와 이름을 담을 필드입니다. 한 번 만들면 바뀌지 않으므로 `final`입니다.
+- **[9]** 롬복의 `@Getter`가 이 클래스의 필드에 대해 `getId()`, `getName()`을 만들어 줍니다. 부모의 필드에는 영향이 없습니다.
+- **[18]** 권한 목록의 타입입니다. `GrantedAuthority`는 시큐리티가 "권한 하나"를 나타내는 인터페이스이고, `Collection<? extends GrantedAuthority>`는 "`GrantedAuthority`나 그 구현 클래스들의 묶음"이라는 뜻입니다. 부모 `User` 생성자의 세 번째 인자 타입과 같아서 그대로 넘길 수 있습니다.
+- **[20]** `super(...)`로 부모 `User`의 생성자를 부릅니다. 생성자 인자에서 비밀번호를 아예 받지 않고 `""`로 고정했습니다. 주석대로 REST API 시나리오에서는 이 객체의 비밀번호 필드를 쓸 일이 없기 때문입니다. 114강에서 필터가 매번 `""`를 넘기던 것을 클래스 안으로 옮긴 셈입니다.
+
+**② `CustomAuthenticationFilter.java`**
+
+```java
+ 13  import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+ 14  import org.springframework.security.core.Authentication;
+ 15  import org.springframework.security.core.context.SecurityContextHolder;
+ 16  import org.springframework.security.core.userdetails.UserDetails;
+...
+122          UserDetails user = new SecurityUser(
+123                  member.getId(),
+124                  member.getUsername(),
+125                  member.getName(),
+126                  List.of()
+127          );
+128
+129          Authentication authentication = new UsernamePasswordAuthenticationToken(
+130                  user,
+131                  user.getPassword(),
+132                  user.getAuthorities()
+133          );
+```
+
+- **[13~16]** 이제 `User`를 직접 쓰지 않으므로 `org.springframework.security.core.userdetails.User` import가 빠졌습니다. `SecurityUser`는 같은 패키지(`com.back.global.security`)라 import가 필요 없습니다.
+- **[122~127]** 114강의 `new User(username, "", List.of())`가 `new SecurityUser(id, username, name, List.of())`로 바뀌었습니다.
+  - `member.getName()`은 `Member`의 `nickname`을 돌려주는 메서드입니다(6강). 엑세스 토큰으로 만든 `Member`든 apiKey로 DB에서 찾은 `Member`든 id, username, name이 들어 있으므로 어느 경로든 같은 값이 채워집니다.
+  - 변수 타입은 여전히 `UserDetails`입니다. 그래서 [131~132]의 `user.getPassword()`, `user.getAuthorities()`는 그대로 쓸 수 있습니다. 다만 이 타입으로는 `getId()`, `getName()`을 바로 부를 수 없고, 꺼내 쓸 때는 `SecurityUser`로 형변환해야 합니다.
+- **[129~133]** 바뀌지 않았습니다. 주체(principal) 자리에 이제 `SecurityUser`가 들어가므로, SecurityContext에 회원 id와 이름까지 기록됩니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (37개)
