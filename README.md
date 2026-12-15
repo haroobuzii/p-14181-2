@@ -145,6 +145,7 @@
 | `108` | 필터에서 ServiceException을 직접 JSON 응답으로 처리 (112강) |
 | `109` | 필터에서 인증 결과를 SecurityContextHolder에 저장 (114강) |
 | `110` | User를 상속해 id·name을 담는 SecurityUser 추가 (115강) |
+| `111` | 관리자면 ROLE_ADMIN 권한을 담아 시큐리티에 전달 (118강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -8649,5 +8650,108 @@ SecurityContext에 저장되는 사용자 객체에 회원 id와 이름이 함�
   - `member.getName()`은 `Member`의 `nickname`을 돌려주는 메서드입니다(6강). 엑세스 토큰으로 만든 `Member`든 apiKey로 DB에서 찾은 `Member`든 id, username, name이 들어 있으므로 어느 경로든 같은 값이 채워집니다.
   - 변수 타입은 여전히 `UserDetails`입니다. 그래서 [131~132]의 `user.getPassword()`, `user.getAuthorities()`는 그대로 쓸 수 있습니다. 다만 이 타입으로는 `getId()`, `getName()`을 바로 부를 수 없고, 꺼내 쓸 때는 `SecurityUser`로 형변환해야 합니다.
 - **[129~133]** 바뀌지 않았습니다. 주체(principal) 자리에 이제 `SecurityUser`가 들어가므로, SecurityContext에 회원 id와 이름까지 기록됩니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (37개)
+
+## 116강: JWT 방식에서는 시큐리티의 인증·인가 기능 중 인가만 쓴다 (커밋 없음)
+
+코드는 바꾸지 않습니다. 115강의 `CustomAuthenticationFilter`에서 `SecurityUser`를 만드는 코드를 보면 비밀번호 자리에 빈 문자열(`""`)이 들어갑니다(`SecurityUser` 생성자가 부모 `User`에게 `""`를 넘깁니다). 그래서 **"비밀번호가 없는데 어떻게 시큐리티가 인증을 하는 거지?"** 라고 생각할 수 있는데, 강의 노트는 이것이 오해라고 짚습니다.
+
+```java
+UserDetails user = new SecurityUser(
+        member.getId(),
+        member.getUsername(),
+        member.getName(),
+        List.of()
+);
+```
+
+(강의 노트의 코드는 생성자 인자에 `""`가 따로 들어간 모양이지만, 실제 115강 커밋의 `SecurityUser` 생성자는 인자가 네 개이고 `""`는 생성자 안에서 `super(username, "", authorities)`로 넘깁니다. 위 코드는 실제 커밋 기준입니다.)
+
+**진실은 이렇습니다.**
+
+- 애초에 **인증을 시큐리티가 하지 않습니다.** 인증(신원확인)은 우리가 우리 방식(apiKey, 엑세스 토큰)으로 합니다. 인증은 우리 방식으로 커스터마이징해야 합니다.
+- 위의 `user` 객체는 시큐리티가 인증을 하기 위해 필요한 것이 아니라, **이미 인증된 `Member` 객체(actor)를 시큐리티가 이해할 수 있는 형태로 바꾼 것**뿐입니다. 그래서 비밀번호가 필요 없습니다.
+- 다만 **인가는 우리 방식이 아니라 시큐리티 방식**을 따릅니다.
+
+| | 누가 하나 | 어떻게 |
+|---|---|---|
+| 인증 | 우리 (`CustomAuthenticationFilter`) | apiKey·엑세스 토큰으로 회원 확인 후, 결과를 `SecurityContextHolder`에 기록 (114강) |
+| 인가 | 스프링 시큐리티 | SecurityContext에 기록된 사용자 정보와 권한을 보고 판단 |
+
+## 117강: 시큐리티가 말하는 인증과 인가의 진짜 의미 (커밋 없음)
+
+코드는 바꾸지 않습니다. 116강에서 "인증은 우리가, 인가는 시큐리티가"라고 했는데, 여기서 말하는 인증·인가·로그인이 스프링 시큐리티에서는 정확히 무엇을 뜻하는지 정리합니다.
+
+| 용어 | 시큐리티에서의 의미 | 한마디로 |
+|---|---|---|
+| 인증 | **매 요청마다** 요청에 포함된 인증정보가 유효한지 확인하고, 인증정보로부터 이 요청을 보낸 사람이 누구인지 확인하는 행위 | "이 요청을 보낸 너는 누구니?" |
+| 인가 | **매 요청마다** 인증이 완료된 이후에, 해당 사용자가 현재 URL에 접근할 권한이 있는지 체크하는 행위 | "너가 누구인지는 알겠는데, 너가 가진 권한으로 원하는 목적지(액션 메서드)에 갈 수 있는지 체크해 볼게!" |
+| 로그인 | 클라이언트가 자신의 username, password를 서버에 전달하여 인증정보를 응답받는 행위 | 인증과는 아예 다름 |
+
+- **인증과 로그인은 다릅니다.** 로그인은 `POST /api/v1/members/login`처럼 username·password를 보내 apiKey·엑세스 토큰을 받는 한 번의 행위입니다. 인증은 그렇게 받은 인증정보를 **이후 매 요청마다** 확인하는 일이고, 우리 프로젝트에서는 `CustomAuthenticationFilter`가 합니다. 그래서 116강에서 본 것처럼 인증할 때는 비밀번호가 필요 없습니다.
+- **시큐리티가 말하는 인가는 범위가 좁습니다.** 예를 들어 글 수정 시 요청을 보낸 사람이 작성자인지 체크하는 것(`checkActorCanModify` 같은 것)도 넓은 의미에서는 인가지만, 스프링 시큐리티에서 말하는 인가는 아닙니다. 스프링 시큐리티의 인가는 **오직 페이지(URL)의 접근 권한 체크**만 뜻합니다. 93·94강에서 넣은 "관리자만 관리자용 API를 쓸 수 있다"가 바로 이 인가에 해당합니다.
+
+## 118강: 시큐리티가 인가를 잘 수행할 수 있도록 요청자가 관리자인지 알려 주기
+
+117강에서 본 것처럼 시큐리티의 인가는 "이 사용자가 이 URL에 접근할 권한이 있는가"를 체크하는 것입니다. 그러려면 시큐리티가 사용자의 **권한**을 알아야 합니다. 지금까지 필터는 `SecurityUser`를 만들 때 권한 목록에 빈 리스트(`List.of()`)를 넣었으므로, 시큐리티 입장에서는 모든 사용자가 아무 권한도 없는 사람이었습니다.
+
+이번 강에서는 93강에서 만든 `Member.isAdmin()`으로 관리자인지 보고, 관리자라면 `ROLE_ADMIN` 권한을 담아 시큐리티에게 넘깁니다. 아직 `SecurityConfig`에서 이 권한을 검사하는 규칙은 없으므로(`/**`가 모두 `permitAll`) 동작은 바뀌지 않고, 관리자용 API는 여전히 컨트롤러 안의 `isAdmin()` 체크로 막힙니다. 이 권한으로 시큐리티가 실제 인가를 하는 것은 119강입니다.
+
+강의 노트에는 제목만 있습니다.
+
+### 커밋 111: 관리자면 `ROLE_ADMIN` 권한을 담아 시큐리티에 전달 (118강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/security/CustomAuthenticationFilter.java` | `member.isAdmin()`이면 `SimpleGrantedAuthority("ROLE_ADMIN")` 하나, 아니면 빈 리스트를 권한 목록으로 만들어 `SecurityUser`에 전달 |
+
+SecurityContext에 저장되는 인증 정보에 "관리자인가"가 권한으로 들어갑니다. 이 권한을 검사하는 규칙은 아직 `SecurityConfig`에 없으므로 API의 응답은 바뀌지 않습니다. 119강에서 이 권한으로 시큐리티가 관리자용 API의 인가를 맡습니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 111 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `CustomAuthenticationFilter.java`**
+
+```java
+ 15  import org.springframework.security.core.GrantedAuthority;
+ 16  import org.springframework.security.core.authority.SimpleGrantedAuthority;
+...
+ 23  import java.util.Collection;
+...
+125          Collection<? extends GrantedAuthority> authorities = member.isAdmin() ?
+126                  List.of(new SimpleGrantedAuthority("ROLE_ADMIN")) : List.of();
+127
+128          UserDetails user = new SecurityUser(
+129                  member.getId(),
+130                  member.getUsername(),
+131                  member.getName(),
+132                  authorities
+133          );
+134
+135          Authentication authentication = new UsernamePasswordAuthenticationToken(
+136                  user,
+137                  user.getPassword(),
+138                  user.getAuthorities()
+139          );
+```
+
+- **[125~126]** 권한 목록을 만듭니다.
+  - `조건 ? 값1 : 값2`는 삼항 연산자로, 조건이 참이면 값1, 거짓이면 값2가 됩니다.
+  - 조건은 93강에서 만든 `Member.isAdmin()`입니다. username이 `system`이나 `admin`이면 `true`입니다. username만 보므로, 엑세스 토큰으로 만든 `Member`든 apiKey로 DB에서 찾은 `Member`든 같은 결과가 나옵니다(93강에서 본 것처럼).
+  - `SimpleGrantedAuthority`는 115강에서 본 `GrantedAuthority`(권한 하나)의 가장 단순한 구현 클래스로, 권한 이름 문자열 하나를 담습니다. 여기서는 `"ROLE_ADMIN"`입니다. 이름이 `ROLE_`로 시작하는 권한을 시큐리티는 역할(role)로 다루고, 119강의 `hasRole("ADMIN")`이 이 `ROLE_ADMIN`을 찾습니다.
+  - 관리자가 아니면 빈 리스트(`List.of()`)입니다. 일반 회원은 따로 권한을 주지 않습니다.
+  - 변수 타입은 `SecurityUser` 생성자의 권한 인자와 같은 `Collection<? extends GrantedAuthority>`입니다. 이 타입을 쓰려고 [15], [16], [23]의 import가 추가되었습니다.
+- **[128~133]** 115강과 같고, 마지막 인자만 `List.of()`에서 [125]의 `authorities`로 바뀌었습니다.
+- **[135~139]** 바뀌지 않았습니다. [138]의 `user.getAuthorities()`가 이제 관리자에게는 `ROLE_ADMIN`을 돌려주므로, SecurityContext에 저장되는 `Authentication`에도 그 권한이 들어갑니다. 117강에서 말한 시큐리티의 인가는 이 권한 목록을 보고 판단합니다.
+
+| 경우 | 요청 | SecurityContext에 저장되는 권한 |
+|---|---|---|
+| 관리자로 인증 | `system`·`admin` 회원의 apiKey 또는 엑세스 토큰 | `ROLE_ADMIN` |
+| 일반 회원으로 인증 | `user1`~`user3` 회원의 apiKey 또는 엑세스 토큰 | 없음 (빈 리스트) |
+| 인증정보 없음 | 헤더·쿠키 없음 | 인증 정보 자체가 저장되지 않음 |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (37개)
