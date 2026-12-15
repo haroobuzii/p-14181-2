@@ -146,6 +146,7 @@
 | `109` | 필터에서 인증 결과를 SecurityContextHolder에 저장 (114강) |
 | `110` | User를 상속해 id·name을 담는 SecurityUser 추가 (115강) |
 | `111` | 관리자면 ROLE_ADMIN 권한을 담아 시큐리티에 전달 (118강) |
+| `112` | 관리자 API에 ADMIN 권한 규칙 추가 (119강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -8755,3 +8756,68 @@ SecurityContext에 저장되는 인증 정보에 "관리자인가"가 권한으�
 | 인증정보 없음 | 헤더·쿠키 없음 | 인증 정보 자체가 저장되지 않음 |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (37개)
+
+## 119강: 시큐리티에서 관리자 권한을 체크하고, 액션 메서드의 수동 인가 코드 제거
+
+118강에서 필터가 관리자에게 `ROLE_ADMIN` 권한을 붙여 시큐리티에게 넘기게 했습니다. 이번 강에서는 그 권한을 실제로 씁니다. `SecurityConfig`에 "관리자용 API(`/api/*/adm/**`)는 `ADMIN` 역할이 있어야 한다"는 규칙 한 줄을 넣으면, 관리자가 아닌 요청은 액션 메서드에 들어가기도 전에 시큐리티에게 **입구컷**됩니다. 99강에서 그려 본 "시큐리티가 먼저 인가하고, 액션 메서드는 나중에 실행"이 처음으로 현실이 됩니다. 이렇게 컨트롤러 코드 대신 설정에 규칙을 적어 두는 방식을 강의에서는 **선언적 인가 처리**라고 부릅니다.
+
+강의 노트는 두 가지를 짚습니다.
+
+- **`authorizeHttpRequests`에서는 위에 적은 규칙이 우선 적용됩니다.** 97강에서 본 것처럼 규칙은 위에서부터 차례로 맞춰 보고 처음 맞는 규칙이 적용됩니다. 그래서 `.requestMatchers("/api/*/adm/**").hasRole("ADMIN")`은 반드시 모든 경로에 맞는 `.requestMatchers("/**").permitAll()`보다 **위**에 있어야 합니다. 강의 노트의 표현으로는 "이 줄과 아래 줄이 바뀌면 아예 이야기가 다르다"입니다. 순서가 바뀌면 관리자용 API도 `/**`에 먼저 걸려 누구에게나 허용됩니다.
+- **`*`와 `**`의 의미**
+
+| 패턴 | 뜻 | `/api/*/adm/**`에서의 예 |
+|---|---|---|
+| `*` (별 하나) | 경로 한 칸만, 아무거나 | `v1`, `v2`처럼 `/api/`와 `/adm/` 사이의 **한 칸** |
+| `**` (별 두 개) | 여러 칸, 아무거나 다 | `/members`, `/posts/1`, `/stats/today`처럼 `/adm/` 뒤에 오는 **몇 단계든** |
+
+`/api/*/adm/**`에 해당하는 주소의 예는 `/api/v1/adm/members`, `/api/v2/adm/posts/1`, `/api/test/adm/stats/today`입니다. `/api/adm/...`처럼 `/api/`와 `/adm/` 사이의 한 칸이 빠지면 해당하지 않습니다.
+
+커밋은 네 개로 나뉩니다. 112에서 규칙을 넣고, 113에서 그에 맞게 테스트를 고치고, 114에서 시큐리티가 거절할 때의 응답을 우리 형식(`resultCode`, `msg`)으로 맞추고, 115에서 이제 필요 없어진 컨트롤러 안의 관리자 체크 코드를 지웁니다.
+
+### 커밋 112: `/api/*/adm/**`에 `hasRole("ADMIN")` 규칙 추가 (119강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/security/SecurityConfig.java` | `authorizeHttpRequests`에 `.requestMatchers("/api/*/adm/**").hasRole("ADMIN")` 한 줄 추가. `/**` 허용 규칙보다 위에 둠 |
+
+관리자용 API의 인가를 시큐리티가 맡게 됩니다. `ROLE_ADMIN` 권한이 없는 요청은 이제 `ApiV1AdmMemberController`, `ApiV1AdmPostController`의 액션 메서드에 들어가지 못하고 시큐리티에서 거절됩니다.
+
+이 커밋에서는 `ApiV1AdmMemberControllerTest`의 `다건조회, without permission`(`t3`), `단건조회, without permission`(`t4`)이 깨집니다. 두 테스트는 일반 회원 `user1`의 apiKey로 관리자용 API를 호출하고, 요청을 `ApiV1AdmMemberController`의 `getItems`/`getItem`이 처리했는지(`handler()`)와 응답 본문의 `resultCode`(`403-1`), `msg`를 검사합니다. 그런데 이제 요청이 액션 메서드에 도착하기 전에 시큐리티가 막으므로 처리한 컨트롤러가 없고, 응답도 액션 메서드 안의 `ServiceException("403-1", ...)`이 아니라 시큐리티가 만든 응답이라 우리 형식의 본문이 없습니다. 113에서 `handler()` 검사를, 114에서 응답 형식을 고칩니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 112 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `SecurityConfig.java`**
+
+```java
+20                  .authorizeHttpRequests(
+21                          auth -> auth
+22                                  .requestMatchers("/favicon.ico").permitAll()
+23                                  .requestMatchers("/h2-console/**").permitAll()
+24                                  .requestMatchers("/api/*/adm/**").hasRole("ADMIN")
+25                                  .requestMatchers("/**").permitAll()
+26                                  .anyRequest().authenticated()
+27                  )
+```
+
+- **[24]** 새로 넣은 줄입니다. 경로가 `/api/*/adm/**`에 맞는 요청은 `ADMIN` 역할이 있어야 통과합니다.
+  - `*`는 경로 한 칸(`v1` 등), `**`는 그 뒤의 몇 단계든을 뜻합니다(119강 설명의 표). 그래서 `/api/v1/adm/members`, `/api/v1/adm/members/1`, `/api/v1/adm/posts/count`가 모두 이 규칙에 걸립니다.
+  - `hasRole("ADMIN")`은 `Authentication`이 가진 권한(`GrantedAuthority`) 중에 `ROLE_ADMIN`이 있는지 봅니다. 역할 이름 앞에 `ROLE_`을 붙여 비교하므로, 118강에서 필터가 `new SimpleGrantedAuthority("ROLE_ADMIN")`처럼 `ROLE_`을 붙여 권한을 넣어 둔 것과 짝이 맞습니다.
+  - 시큐리티는 이 권한을 114강에서 필터가 `SecurityContextHolder`에 넣어 둔 `Authentication`에서 꺼내 봅니다. 관리자(`Member.isAdmin()`이 `true`인 `system`, `admin`)면 통과하고, 일반 회원이나 로그인하지 않은 요청은 거절됩니다.
+- **[24~25]** 순서가 중요합니다. 규칙은 위에서부터 맞춰 보고 처음 맞는 규칙이 적용되므로, [24]가 [25]의 `/**`보다 위에 있어야 관리자용 API가 [24]에 걸립니다. 두 줄이 바뀌면 모든 요청이 [25]에서 먼저 허용되어 [24]는 아무 일도 하지 않습니다.
+- **[25]** 관리자용 API가 아닌 나머지 요청은 지금까지처럼 모두 허용합니다. 로그인이 필요한 API(글 쓰기 등)는 아직 액션 메서드 안의 `rq.getActor()`가 막습니다. 이것을 시큐리티로 옮기는 것은 120강입니다.
+
+| 경우 | 요청 | 결과 |
+|---|---|---|
+| 관리자 | `GET /api/v1/adm/members`, `Authorization: Bearer {admin의 apiKey}` | [24] 통과, `getItems` 실행 |
+| 일반 회원 | `GET /api/v1/adm/members`, `Authorization: Bearer {user1의 apiKey}` | [24]에서 거절, 액션 메서드 실행 안 됨 |
+| 관리자용이 아닌 API | `GET /api/v1/posts` | [25]에서 허용 (이전과 같음) |
+
+**테스트 결과**: `./gradlew test` 37개 중 2개 실패
+
+- 실패: `ApiV1AdmMemberControllerTest > 다건조회, without permission`
+- 실패: `ApiV1AdmMemberControllerTest > 단건조회, without permission`
