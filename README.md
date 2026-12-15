@@ -149,6 +149,7 @@
 | `112` | 관리자 API에 ADMIN 권한 규칙 추가 (119강) |
 | `113` | 관리자 API 권한 없음 테스트에서 handler 검사 제거 (119강) |
 | `114` | 시큐리티 인증·인가 실패 응답을 401-1, 403-1 JSON으로 (119강) |
+| `115` | 관리자 컨트롤러의 수동 권한 체크 코드 제거 (119강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -8962,5 +8963,103 @@ SecurityContext에 저장되는 인증 정보에 "관리자인가"가 권한으�
 | 로그인하지 않음 | `GET /api/v1/adm/members`, 인증정보 없음 | 401, `401-1`, `로그인 후 이용해주세요.` ([38~52]) |
 | 일반 회원 | `GET /api/v1/adm/members`, `Authorization: Bearer {user1의 apiKey}` | 403, `403-1`, `권한이 없습니다.` ([53~67]) |
 | 관리자 | `GET /api/v1/adm/members`, `Authorization: Bearer {admin의 apiKey}` | 200, 회원 목록 |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (37개)
+
+### 커밋 115: 관리자용 컨트롤러에서 수동으로 하던 인가 코드 제거 (119강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/controller/ApiV1AdmMemberController.java` | `getItems`, `getItem`의 `rq.getActor()`와 `isAdmin()` 체크 삭제. 쓰지 않게 된 `Rq` 필드와 `ServiceException`, `Rq` import 삭제 |
+| `src/main/java/com/back/domain/post/post/controller/ApiV1AdmPostController.java` | `count`의 `rq.getActor()`와 `isAdmin()` 체크 삭제. `Rq` 필드와 `Member`, `ServiceException`, `Rq` import 삭제 |
+
+강의 제목의 "모든 관리자 관련 액션메서드에서 수동으로 하던 인가 코드를 속 시원하게 제거"하는 커밋입니다. 112~114로 시큐리티가 관리자용 API의 인증·인가를 대신하게 되었으므로, 액션 메서드 안의 체크는 이제 실행될 일이 없는 중복입니다. 99강에서 미리 본 "미래의 소스코드"가 그대로 이루어집니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 115 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1AdmMemberController.java`**
+
+```java
+18  @RestController
+19  @RequestMapping("/api/v1/adm/members")
+20  @RequiredArgsConstructor
+21  @Tag(name = "ApiV1AdmMemberController", description = "관리자용 API 회원 컨트롤러")
+22  @SecurityRequirement(name = "bearerAuth")
+23  public class ApiV1AdmMemberController {
+24      private final MemberService memberService;
+25
+26      @GetMapping
+27      @Transactional(readOnly = true)
+28      public List<MemberWithUsernameDto> getItems() {
+29          List<Member> members = memberService.findAll();
+30
+31          return members.stream()
+32                  .map(MemberWithUsernameDto::new)
+33                  .toList();
+34      }
+35
+36      @GetMapping("/{id}")
+37      @Transactional(readOnly = true)
+38      public MemberWithUsernameDto getItem(
+39              @PathVariable int id
+40      ) {
+41          Member member = memberService.findById(id).get();
+42
+43          return new MemberWithUsernameDto(member);
+44      }
+45  }
+```
+
+- **[24]** `private final Rq rq;` 필드를 지웠습니다. `rq`는 `getActor()`로 요청자를 알아내는 데만 쓰였는데, 이제 요청자를 알 필요가 없습니다. 필드가 사라지면 `@RequiredArgsConstructor`가 만드는 생성자도 `MemberService`만 받게 됩니다.
+- **[28~34]** 메서드 첫머리에 있던 다음 네 줄을 지웠습니다.
+
+  ```java
+  Member actor = rq.getActor();
+
+  if (!actor.isAdmin())
+      throw new ServiceException("403-1", "권한이 없습니다.");
+  ```
+
+  이 메서드가 실행되었다는 것 자체가 112의 `hasRole("ADMIN")` 규칙을 통과했다는 뜻이므로, 요청자는 이미 관리자입니다. 로그인하지 않았거나 관리자가 아닌 경우의 응답(401 `401-1`, 403 `403-1`)은 114에서 시큐리티가 똑같이 내 줍니다. 그래서 메서드에는 본래 할 일(회원 목록 조회)만 남습니다.
+- **[38~44]** `getItem`도 같은 네 줄을 지웠습니다.
+- `Member`는 [29], [41]에서 계속 쓰므로 import가 남고, `ServiceException`과 `Rq` import만 지웠습니다.
+
+**② `ApiV1AdmPostController.java`**
+
+```java
+17  public class ApiV1AdmPostController {
+18      private final PostService postService;
+19
+20
+21      public record AdmPostCountResBody(
+22              long all
+23      ) {
+24      }
+25
+26      @GetMapping("/count")
+27      @Transactional(readOnly = true)
+28      public AdmPostCountResBody count() {
+29          return new AdmPostCountResBody(
+30                  postService.count()
+31          );
+32      }
+33  }
+```
+
+- **[18~20]** `Rq` 필드를 지웠습니다. 필드 아래의 빈 줄 두 개([19~20])는 이전부터 있던 것으로, 강의 원본 그대로입니다.
+- **[28~32]** 95강에서 "입구컷" 예로 보았던 `rq.getActor()`와 `isAdmin()` 체크가 사라지고, 글 개수를 세어 돌려주는 한 줄만 남았습니다. 99강에서 본 "미래의 소스코드"와 같은 모습입니다.
+- 이 파일에서는 `Member`도 더 이상 쓰지 않으므로 `Member`, `ServiceException`, `Rq` import를 모두 지웠습니다.
+
+**인증/인가 과정의 변화** (99강 표와 같은 요청)
+
+| 114까지 | 115부터 |
+|---|---|
+| 1. `GET /api/v1/adm/posts/count` 요청 발생 | 1. `GET /api/v1/adm/posts/count` 요청 발생 |
+| 2. 시큐리티 인가 통과 후 `count` 실행 | 2. 스프링 시큐리티 작동: 인증(`CustomAuthenticationFilter`), 인가(`hasRole("ADMIN")`) |
+| 3. (메서드 안에서) `rq.getActor()`, `isAdmin()`으로 한 번 더 체크 | 3. `ApiV1AdmPostController::count` 실행 |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (37개)
