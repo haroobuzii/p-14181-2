@@ -167,6 +167,7 @@
 | `130` | 관리자 회원 다건조회 테스트에 WithUserDetails 적용 (130강) |
 | `131` | UserDetailsService 구현체 등록, 권한 목록을 Member로 이동 (130강) |
 | `132` | 나머지 테스트에도 WithUserDetails 적용 (130강) |
+| `133` | 쿠키에 Secure, SameSite=Strict, 유효기간 1년 추가 (131강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -10183,5 +10184,57 @@ String actorApiKey = actor.getApiKey();
 
 - **[259]** 이전에는 `Post post = postService.findById(id).get(); Member actor = post.getAuthor();`로 **1번 글의 작성자**를 찾아 그 apiKey를 썼습니다. 지금은 `"user1"`을 직접 적었습니다. 1번 글의 작성자가 user1이기 때문입니다(샘플 데이터). 댓글 테스트도 1번 댓글의 작성자인 user1로 바꿨습니다.
 - 권한이 없는 경우를 확인하는 테스트(`t12`, `t13`, 댓글 `t6`, `t7`)는 `@WithUserDetails("user3")`, 관리자 API의 권한 없음 테스트는 `@WithUserDetails("user1")`입니다. **어떤 사용자로 실행하는지가 어노테이션 한 줄로 드러나** 테스트가 읽기 쉬워졌습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (38개)
+
+## 131강: 쿠키에 `Secure`, `SameSite=Strict`, 유효기간 1년 추가
+
+지금까지 `Rq.setCookie`는 쿠키에 `path=/`와 `HttpOnly`만 설정했습니다(41강~). 이번 강에서 보안 속성과 유효기간을 추가합니다.
+
+### 커밋 133: 쿠키에 `Secure`, `SameSite=Strict`, 유효기간 1년 추가 (131강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/rq/Rq.java` | `setCookie`에서 `domain=localhost`, `Secure`, `SameSite=Strict` 설정. 값이 있으면 유효기간 1년, 없으면 0(삭제) |
+
+#### 코드 상세 설명
+
+> 줄 번호는 133 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Rq.java`**
+
+```java
+61      public void setCookie(String name, String value) {
+62          if (value == null) value = "";
+63
+64          Cookie cookie = new Cookie(name, value);
+65          cookie.setPath("/");
+66          cookie.setHttpOnly(true);
+67          cookie.setDomain("localhost");
+68          cookie.setSecure(true);
+69          cookie.setAttribute("SameSite", "Strict");
+70
+71          if (value.isBlank()) cookie.setMaxAge(0);
+72          else cookie.setMaxAge(60 * 60 * 24 * 365);
+73
+74          resp.addCookie(cookie);
+75      }
+```
+
+- **[67] `setDomain("localhost")`** 이 쿠키를 `localhost` 도메인에 보내라고 지정합니다. 실제 서비스에 올릴 때는 그 도메인으로 바꿔야 합니다(지금은 값이 코드에 고정되어 있음, 강의 원본 그대로).
+- **[68] `setSecure(true)`** HTTPS 연결에서만 쿠키를 보내라는 뜻입니다. 네트워크 중간에서 쿠키를 엿보는 것을 막습니다. 브라우저는 `localhost`는 HTTP여도 안전한 곳으로 취급해 `Secure` 쿠키를 보내 줍니다.
+- **[69] `SameSite=Strict`** 다른 사이트에서 시작된 요청에는 쿠키를 보내지 않습니다. 남의 사이트가 몰래 우리 API로 요청을 보내게 하는 공격(CSRF)을 막아 줍니다. `Cookie` 클래스에 전용 세터가 없어 `setAttribute`로 넣습니다.
+- **[71~72]** 값이 비면(로그아웃의 `deleteCookie`) `MaxAge=0`으로 바로 삭제하고, 값이 있으면 `60 * 60 * 24 * 365`초(1년) 동안 유지합니다. 이전에는 값이 있을 때 `MaxAge`를 정하지 않았는데, 그러면 브라우저를 닫을 때 사라지는 세션 쿠키가 됩니다. 이제는 브라우저를 껐다 켜도 로그인이 유지됩니다. 엑세스 토큰 쿠키도 1년 동안 남지만, 토큰 자체가 20분 뒤 만료되고 만료되면 apiKey로 다시 발급되므로(88강) 문제없습니다.
+
+| 속성 | 132까지 | 133부터 |
+|---|---|---|
+| `Path` | `/` | `/` |
+| `HttpOnly` | O | O |
+| `Domain` | 없음 | `localhost` |
+| `Secure` | X | O |
+| `SameSite` | 없음 | `Strict` |
+| `Max-Age` | 없음(세션 쿠키), 삭제 시 0 | 1년, 삭제 시 0 |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (38개)
