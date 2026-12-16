@@ -155,6 +155,7 @@
 | `118` | 글 단건조회를 로그인한 사람만 가능하게 (121강) |
 | `119` | 글 단건조회를 다시 누구나 가능하게 원상복구 (121강) |
 | `120` | Rq.getActor 인증 로직 제거, 필터에서 actor 저장 (122강) |
+| `121` | Rq.getActor가 SecurityContext의 SecurityUser로 회원 복원 (123강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -9386,5 +9387,88 @@ SecurityContext에 저장되는 인증 정보에 "관리자인가"가 권한으�
 |---|---|---|---|
 | 글 쓰기, 로그인함 | `POST /api/v1/posts`, `Authorization: Bearer {apiKey}` | 필터에서 인증, `write` 안의 `rq.getActor()`에서 한 번 더 인증 | 필터에서만 인증, `rq.getActor()`는 저장된 회원을 돌려줌 |
 | 글 쓰기, 로그인 안 함 | `POST /api/v1/posts`, 인증정보 없음 | 시큐리티가 401, `401-1` | 같음 |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (37개)
+
+## 123강: 인증된 회원을 시큐리티 `Principal`에서 복원
+
+122강에서는 필터가 인증한 회원을 `Rq`의 `actor` 필드에 넣어 두었습니다. 그런데 필터는 같은 정보를 이미 한 군데 더 남기고 있습니다. 114강부터 `SecurityContextHolder`에 `Authentication`을 넣고 있고, 그 안의 `principal`이 115강에서 만든 `SecurityUser`(id, username, name, 권한)입니다. 같은 정보를 두 곳에 들고 있을 필요는 없습니다.
+
+그래서 이번 강에서는 `Rq.actor` 필드를 없애고, `rq.getActor()`가 부를 때마다 `SecurityContextHolder`에서 `SecurityUser`를 꺼내 `Member`로 **복원**하도록 바꿉니다. 인증 결과는 이제 시큐리티(`SecurityContextHolder`) 한 곳에만 있습니다.
+
+강의 노트는 이에 따라 `Rq`의 `@RequestScope`도 제거한다고 짚습니다. `actor`처럼 요청마다 달라야 하는 필드가 다시 없어졌기 때문입니다. 요청마다 따로 있어야 하는 "현재 사용자" 정보는 `SecurityContext`가 맡습니다(124강에서 설명).
+
+### 커밋 121: `Rq.getActor`가 `SecurityContextHolder`의 `SecurityUser`로 회원 복원 (123강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/rq/Rq.java` | `@RequestScope`와 `@Getter`/`@Setter`가 붙은 `actor` 필드 삭제. 대신 `SecurityContextHolder`의 `principal`에서 `Member`를 만들어 돌려주는 `getActor()` 메서드 추가 |
+| `src/main/java/com/back/global/security/CustomAuthenticationFilter.java` | 122강에서 넣은 `rq.setActor(member);` 한 줄 삭제 |
+
+컨트롤러의 `rq.getActor()` 호출은 이번에도 그대로입니다. 메서드 이름과 반환 타입(`Member`)이 같기 때문입니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 121 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Rq.java`**
+
+```java
+16  @Component
+17  @RequiredArgsConstructor
+18  public class Rq {
+19      private final HttpServletRequest req;
+20      private final HttpServletResponse resp;
+21
+22      public Member getActor() {
+23          return Optional.ofNullable(
+24                          SecurityContextHolder
+25                                  .getContext()
+26                                  .getAuthentication()
+27                  )
+28                  .map(Authentication::getPrincipal)
+29                  .filter(principal -> principal instanceof SecurityUser)
+30                  .map(principal -> (SecurityUser) principal)
+31                  .map(securityUser -> new Member(securityUser.getId(), securityUser.getUsername(), securityUser.getName()))
+32                  .orElse(null);
+33      }
+```
+
+- **[16]** 122강에서 붙였던 `@RequestScope`가 없어졌습니다. `Rq`에 요청마다 달라지는 필드(`actor`)가 다시 없으므로, 기본값인 싱글톤(애플리케이션에 객체 하나)으로 돌아갑니다. `req`, `resp`는 122강 이전처럼 스프링이 요청마다 알맞은 객체로 연결해 줍니다.
+- **[22~33]** `Optional` 체인으로 한 단계씩 꺼냅니다. 중간에 하나라도 비면 끝까지 건너뛰고 [32]의 `null`이 나옵니다.
+  - **[23~27]** `SecurityContextHolder.getContext().getAuthentication()`은 114강에서 필터가 넣어 둔 `Authentication`입니다. 인증되지 않은 요청이면 없을 수 있으므로 `Optional.ofNullable`로 감쌉니다.
+  - **[28]** `Authentication::getPrincipal`은 "누가"에 해당하는 객체입니다. 필터가 `new UsernamePasswordAuthenticationToken(user, ...)`의 첫 번째 인자로 넣은 `SecurityUser`가 여기서 나옵니다.
+  - **[29~30]** 로그인하지 않은 요청에서는 시큐리티가 `principal` 자리에 `SecurityUser`가 아닌 다른 값을 넣어 둘 수 있습니다. 그래서 `instanceof`로 확인한 뒤에만 `SecurityUser`로 형변환합니다.
+  - **[31]** `SecurityUser`의 `id`, `username`, `name`으로 `Member`를 만듭니다. 이 생성자(`Member(int id, String username, String name)`)는 84강에서 엑세스 토큰의 내용으로 `Member`를 만들 때 쓰던 것입니다(86강에서 `name` 추가). DB를 조회하지 않으므로 빠르지만, `password`·`apiKey` 같은 다른 필드는 비어 있습니다. 컨트롤러는 `getId()`, `getName()` 정도만 쓰고, 그 이상이 필요한 곳(`me()`)은 이미 `memberService.findById(rq.getActor().getId())`로 DB에서 다시 찾고 있습니다.
+- `SecurityUser`가 **id와 name을 들고 있는 이유**가 여기서 드러납니다. 115강에서 `User`를 상속해 `id`, `name`을 추가했기 때문에, 시큐리티 쪽 정보만으로 `Member`를 다시 만들 수 있습니다.
+
+**② `CustomAuthenticationFilter.java`**
+
+```java
+118          if (isAccessTokenExists && !isAccessTokenValid) {
+119              String actorAccessToken = memberService.genAccessToken(member);
+120
+121              rq.setCookie("accessToken", actorAccessToken);
+122              rq.setHeader("Authorization", actorAccessToken);
+123          }
+124
+125          Collection<? extends GrantedAuthority> authorities = member.isAdmin() ?
+126                  List.of(new SimpleGrantedAuthority("ROLE_ADMIN")) : List.of();
+...
+142          SecurityContextHolder
+143                  .getContext()
+144                  .setAuthentication(authentication);
+```
+
+- **[124]** 이 자리에 있던 `rq.setActor(member);`를 지웠습니다. `Rq`에 `setActor`가 없어졌으니 남아 있으면 컴파일되지 않습니다.
+- 이제 필터가 인증 결과를 남기는 곳은 **[142~144]의 `SecurityContextHolder` 한 곳**입니다. `rq.getActor()`는 여기서 꺼내 씁니다.
+
+| | 122강(커밋 120) | 123강(커밋 121) |
+|---|---|---|
+| 인증 결과 저장 | `SecurityContextHolder`와 `Rq.actor` 두 곳 | `SecurityContextHolder` 한 곳 |
+| `rq.getActor()` | 필드 값 반환 | `SecurityUser`로 `Member`를 새로 만들어 반환 |
+| `Rq` 스코프 | `@RequestScope` (필수) | 싱글톤 |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (37개)
