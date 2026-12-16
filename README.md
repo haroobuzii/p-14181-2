@@ -163,6 +163,7 @@
 | `126` | Ut.json이 AppConfig에 보관한 스프링 ObjectMapper 사용 (127강) |
 | `127` | AppConfig가 Ut.json에 ObjectMapper를 넣어 주는 구조로 변경 (127강) |
 | `128` | 액션 메서드에 빠진 Operation 어노테이션 추가 (128강) |
+| `129` | 쓰지 않는 시큐리티 기능(formLogin 등) 명시적으로 끄기 (129강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -9929,5 +9930,49 @@ SecurityContext에 저장되는 인증 정보에 "관리자인가"가 권한으�
   - **[112~114]** 로그아웃은 쿠키만 지우고 DB를 쓰지 않으므로 `@Transactional`이 없습니다.
   - **[126]** 내 정보는 조회만 하므로 `readOnly = true`.
 - 관리자 컨트롤러의 `getItems`(`"다건 조회"`), `getItem`(`"단건 조회"`), `count`(`"전체 글 개수"`)도 같은 식으로 추가했습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (38개)
+
+## 129강: REST API에서 쓰지 않는 시큐리티 기능은 명시적으로 끄기
+
+스프링 시큐리티는 원래 서버가 HTML을 그려 주는 방식(타임리프 등)을 기준으로 여러 기능을 기본으로 켜 둡니다. 로그인 폼, 로그아웃 처리, HTTP Basic 인증, 세션 관리 등입니다. 우리는 REST API이고, 로그인·로그아웃·인증을 모두 직접 구현했으므로(`ApiV1MemberController`, `CustomAuthenticationFilter`) 이 기능들은 쓰지 않습니다.
+
+강의 제목대로 **필수는 아니지만**, 쓰지 않는 기능을 `SecurityConfig`에서 명시적으로 꺼 두면 읽는 사람이 "이 프로젝트는 시큐리티의 어떤 기능을 쓰고 어떤 것을 안 쓰는지" 한눈에 알 수 있습니다.
+
+### 커밋 129: 쓰지 않는 시큐리티 기능(`formLogin` 등) 명시적으로 끄기 (129강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/security/SecurityConfig.java` | `formLogin`, `logout`, `httpBasic`, `sessionManagement`를 `AbstractHttpConfigurer::disable`로 끄는 4줄 추가 |
+
+#### 코드 상세 설명
+
+> 줄 번호는 129 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `SecurityConfig.java`**
+
+```java
+50                  .csrf(AbstractHttpConfigurer::disable)
+51                  .formLogin(AbstractHttpConfigurer::disable)
+52                  .logout(AbstractHttpConfigurer::disable)
+53                  .httpBasic(AbstractHttpConfigurer::disable)
+54                  .sessionManagement(AbstractHttpConfigurer::disable)
+55                  .addFilterBefore(customAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
+```
+
+- **[50]** `csrf`는 97강부터 이미 같은 방식으로 꺼 두었습니다. `AbstractHttpConfigurer::disable`은 "이 설정 객체의 `disable()`을 불러라"라는 메서드 참조입니다.
+- **[51] `formLogin`** 시큐리티가 제공하는 로그인 폼 페이지와 그 처리. 우리는 `POST /api/v1/members/login`으로 직접 로그인합니다.
+- **[52] `logout`** 시큐리티의 기본 로그아웃 처리. 우리는 `DELETE /api/v1/members/logout`으로 쿠키를 직접 지웁니다.
+- **[53] `httpBasic`** 요청마다 아이디·비밀번호를 헤더에 담아 보내는 HTTP Basic 인증. 우리는 `Authorization: Bearer {apiKey} {accessToken}` 형식을 씁니다.
+- **[54] `sessionManagement`** 로그인 상태를 서버 세션에 저장하는 관리 기능. 우리는 매 요청마다 apiKey·엑세스 토큰으로 인증하고 결과를 그 요청의 `SecurityContext`에만 둡니다(124강).
+
+| 끈 기능 | 시큐리티 기본 방식 | 우리 프로젝트의 방식 |
+|---|---|---|
+| `formLogin` | 로그인 폼 페이지 | `POST /api/v1/members/login` (JSON) |
+| `logout` | 시큐리티 로그아웃 처리 | `DELETE /api/v1/members/logout` |
+| `httpBasic` | 헤더에 아이디·비밀번호 | `Authorization: Bearer {apiKey} {accessToken}` |
+| `sessionManagement` | 서버 세션에 로그인 상태 저장 | 요청마다 필터가 인증 |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (38개)
