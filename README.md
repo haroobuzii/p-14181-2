@@ -160,6 +160,7 @@
 | `123` | 필터의 오류 응답 JSON을 ObjectMapper로 생성 (125강) |
 | `124` | 시큐리티 401·403 응답 JSON을 ObjectMapper로 생성 (125강) |
 | `125` | Ut.json.toString 도입해 어디서든 간편하게 JSON 변환 (126강) |
+| `126` | Ut.json이 AppConfig에 보관한 스프링 ObjectMapper 사용 (127강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -9728,5 +9729,75 @@ SecurityContext에 저장되는 인증 정보에 "관리자인가"가 권한으�
 ```
 
 - **[60]** 마찬가지로 `Ut.json.toString`으로 바꿨습니다. 403 쪽(`accessDeniedHandler`)도 똑같이 바뀌었고, `ObjectMapper` 필드는 지웠습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (38개)
+
+## 127강: `Ut.json`이 스프링부트의 `ObjectMapper`를 쓰게 하기
+
+126강의 `Ut.json`은 `new ObjectMapper()`로 자기만의 `ObjectMapper`를 만들었습니다. 강의 노트는 이것을 스프링부트 내부의 `ObjectMapper` **하나로 통일**하는데, 그 이유가 **메모리가 아까워서가 아니라** `application.yml`의 설정이 적용된 하나의 `ObjectMapper`로 맞추기 위해서라고 강조합니다. 스프링부트가 만든 `ObjectMapper`에는 설정 파일의 잭슨 설정이 반영되므로, 컨트롤러 응답과 `Ut.json` 결과가 항상 같은 규칙으로 만들어집니다. 직접 만든 `ObjectMapper`는 그 설정을 모릅니다.
+
+문제는 `Ut`의 메서드가 `static`이라 스프링 빈을 주입받을 수 없다는 점입니다. 강의는 두 가지 방법을 차례로 보여 줍니다.
+
+| 커밋 | 구조 | 평가(강의 커밋 설명) |
+|---|---|---|
+| 126 | `AppConfig`가 `ObjectMapper`를 받아 `static` 필드에 보관 → `Ut.json`이 `AppConfig.getObjectMapper()`를 부름 | "Ut가 AppConfig을 바라보는 **좋지 않은** 구조" |
+| 127 | `AppConfig`가 시작할 때 `Ut.json.objectMapper`에 직접 넣어 줌 → `Ut`는 `AppConfig`를 모름 | "Ut가 AppConfig을 모르는 **좋은** 구조" |
+
+강의 노트는 `standard` 패키지 안의 클래스들은 **스프링을 몰라야 한다**고 하고, 그 이유로 **재활용성**을 듭니다. `com.back.standard.util.Ut`가 `com.back.global.app.AppConfig`(스프링 설정 클래스)를 import하면, `Ut`를 다른 프로젝트로 가져갈 때 `AppConfig`까지 따라와야 합니다. 127처럼 의존 방향을 바꾸면 `Ut`는 `ObjectMapper`만 알면 되고, 누가 그 값을 넣어 주는지는 신경 쓰지 않습니다.
+
+### 커밋 126: `Ut.json`이 `AppConfig`에 보관한 스프링 `ObjectMapper` 사용 (127강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/app/AppConfig.java` | `static ObjectMapper objectMapper` 필드(`@Getter`)와 이를 채우는 `@Autowired` 세터 추가 |
+| `src/main/java/com/back/standard/util/Ut.java` | `Ut.json`의 `new ObjectMapper()` 삭제, `AppConfig.getObjectMapper()` 사용. `AppConfig` import 추가 |
+
+#### 코드 상세 설명
+
+> 줄 번호는 126 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `AppConfig.java`**
+
+```java
+12  @Configuration
+13  public class AppConfig {
+14      private static Environment environment;
+15
+16      @Autowired
+17      public void setEnvironment(Environment environment) {
+18          AppConfig.environment = environment;
+19      }
+...
+42      @Getter
+43      private static ObjectMapper objectMapper;
+44
+45      @Autowired
+46      public void setObjectMapper(ObjectMapper objectMapper) {
+47          AppConfig.objectMapper = objectMapper;
+48      }
+```
+
+- **[42~48]** [14~19]의 `environment`와 똑같은 방식입니다. 스프링은 `static` 필드에 직접 주입하지 못하므로, **인스턴스 메서드(세터)에 `@Autowired`** 를 붙입니다. 스프링이 `AppConfig` 빈을 만들 때 이 메서드를 부르며 스프링부트의 `ObjectMapper` 빈을 넘겨 주고, 메서드 안에서 그것을 `static` 필드에 넣습니다. 그 뒤로는 `static` 메서드에서도 쓸 수 있습니다.
+- **[42]** `static` 필드에 롬복 `@Getter`를 붙이면 `public static ObjectMapper getObjectMapper()`가 만들어집니다.
+
+**② `Ut.java`**
+
+```java
+ 3  import com.back.global.app.AppConfig;
+...
+73      public static class json {
+74          public static String toString(Object object) {
+75              return toString(object, null);
+76          }
+77
+78          public static String toString(Object object, String defaultValue) {
+79              try {
+80                  return AppConfig.getObjectMapper().writeValueAsString(object);
+```
+
+- **[80]** 직접 만든 `ObjectMapper` 대신 `AppConfig`가 보관한 스프링부트의 것을 씁니다.
+- **[3]** 그 대가로 `standard` 패키지의 `Ut`가 `global.app.AppConfig`를 import하게 되었습니다. 위 표에서 말한 "좋지 않은 구조"가 바로 이 줄입니다. 다음 커밋에서 없앱니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (38개)
