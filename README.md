@@ -162,6 +162,7 @@
 | `125` | Ut.json.toString 도입해 어디서든 간편하게 JSON 변환 (126강) |
 | `126` | Ut.json이 AppConfig에 보관한 스프링 ObjectMapper 사용 (127강) |
 | `127` | AppConfig가 Ut.json에 ObjectMapper를 넣어 주는 구조로 변경 (127강) |
+| `128` | 액션 메서드에 빠진 Operation 어노테이션 추가 (128강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -9863,5 +9864,70 @@ SecurityContext에 저장되는 인증 정보에 "관리자인가"가 권한으�
 |---|---|---|---|
 | `Ut.json`의 `ObjectMapper` | `new ObjectMapper()` (설정 반영 안 됨) | `AppConfig.getObjectMapper()` | `AppConfig`가 넣어 준 필드 |
 | `Ut` → `AppConfig` 의존 | 없음 | 있음 (나쁨) | 없음 |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (38개)
+
+## 128강: 액션 메서드의 `@Transactional`, `@Operation` 주기적으로 점검하기
+
+기능을 계속 추가하다 보면 어노테이션을 빠뜨리기 쉽습니다. 강사는 주기적으로 모든 액션 메서드를 훑어보며 두 가지를 확인하라고 합니다.
+
+**`@Transactional` 기준** (강의 노트)
+
+| 액션 메서드가 하는 DB 작업 | 붙일 어노테이션 | 예 |
+|---|---|---|
+| 쓰기·수정·삭제 중 하나라도 있음 | `@Transactional` | 가입, 글 작성·수정·삭제 |
+| 조회만 함 | `@Transactional(readOnly = true)` | 로그인, 내 정보, 목록·단건 조회 |
+| DB 작업이 아예 없음 | 붙이지 않음 | 로그아웃(쿠키만 지움) |
+
+**`@Operation`** 은 무조건 달아 줍니다. springdoc이 Swagger UI(`/swagger-ui/index.html`)에서 각 API 옆에 `summary`를 설명으로 보여 줍니다.
+
+점검해 보니 `@Transactional`은 기준대로 붙어 있었고, 회원·관리자 컨트롤러에 `@Operation`이 빠져 있었습니다.
+
+### 커밋 128: 액션 메서드에 빠진 `@Operation` 추가 (128강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/controller/ApiV1MemberController.java` | `join`, `login`, `logout`, `me`에 `@Operation(summary = ...)` 추가 |
+| `src/main/java/com/back/domain/member/member/controller/ApiV1AdmMemberController.java` | `getItems`, `getItem`에 `@Operation` 추가 |
+| `src/main/java/com/back/domain/post/post/controller/ApiV1AdmPostController.java` | `count`에 `@Operation` 추가 |
+
+동작은 바뀌지 않고 Swagger 문서만 바뀝니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 128 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1MemberController.java`**
+
+```java
+ 44      @PostMapping
+ 45      @Transactional
+ 46      @Operation(summary = "가입")
+ 47      public RsData<MemberDto> join(
+...
+ 81      @PostMapping("/login")
+ 82      @Transactional(readOnly = true)
+ 83      @Operation(summary = "로그인")
+ 84      public RsData<MemberLoginResBody> login(
+...
+112      @DeleteMapping("/logout")
+113      @Operation(summary = "로그아웃")
+114      public RsData<Void> logout() {
+...
+125      @GetMapping("/me")
+126      @Transactional(readOnly = true)
+127      @Operation(summary = "내 정보")
+128      public MemberWithUsernameDto me() {
+```
+
+- **[46], [83], [113], [127]** `@Operation(summary = "...")`은 `io.swagger.v3.oas.annotations.Operation`입니다. 글 컨트롤러(`ApiV1PostController`)에는 이미 `"다건 조회"`, `"작성"` 같은 `summary`가 붙어 있었고, 같은 형식으로 맞췄습니다.
+- 위 표의 기준을 그대로 보여 주는 곳입니다.
+  - **[45]** 가입은 회원을 저장하므로 `@Transactional`.
+  - **[82]** 로그인은 회원을 찾아 비밀번호를 비교만 하므로 `readOnly = true`.
+  - **[112~114]** 로그아웃은 쿠키만 지우고 DB를 쓰지 않으므로 `@Transactional`이 없습니다.
+  - **[126]** 내 정보는 조회만 하므로 `readOnly = true`.
+- 관리자 컨트롤러의 `getItems`(`"다건 조회"`), `getItem`(`"단건 조회"`), `count`(`"전체 글 개수"`)도 같은 식으로 추가했습니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (38개)
