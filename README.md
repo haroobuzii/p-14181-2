@@ -158,6 +158,7 @@
 | `121` | Rq.getActor가 SecurityContext의 SecurityUser로 회원 복원 (123강) |
 | `122` | Authorization 헤더가 Bearer 형식이 아닐 때 테스트 추가 (125강) |
 | `123` | 필터의 오류 응답 JSON을 ObjectMapper로 생성 (125강) |
+| `124` | 시큐리티 401·403 응답 JSON을 ObjectMapper로 생성 (125강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -9594,5 +9595,62 @@ SecurityContext에 저장되는 인증 정보에 "관리자인가"가 권한으�
 | 경우 | 요청 | 122까지 응답 본문 | 123부터 응답 본문 |
 |---|---|---|---|
 | Bearer 형식 아님 | `GET /api/v1/members/me`, `Authorization: key` | `{"resultCode": "401-2", "msg": "Authorization 헤더가 Bearer 형식이 아닙니다."}` (줄바꿈·공백 포함) | `{"resultCode":"401-2","msg":"Authorization 헤더가 Bearer 형식이 아닙니다.","data":null}` |
+
+**테스트 결과**: `./gradlew test` 전체 통과 (38개)
+
+### 커밋 124: 시큐리티 401·403 응답 JSON을 `ObjectMapper`로 생성 (125강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/security/SecurityConfig.java` | `ObjectMapper` 필드 추가. `authenticationEntryPoint`(401)와 `accessDeniedHandler`(403)가 텍스트 블록 대신 `new RsData<Void>(...)`를 `objectMapper.writeValueAsString`으로 바꿔 작성 |
+
+#### 코드 상세 설명
+
+> 줄 번호는 124 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `SecurityConfig.java`**
+
+```java
+15  @Configuration
+16  @RequiredArgsConstructor
+17  public class SecurityConfig {
+18      private final CustomAuthenticationFilter customAuthenticationFilter;
+19      private final ObjectMapper objectMapper;
+...
+55                                  .authenticationEntryPoint(
+56                                          (request, response, authException) -> {
+57                                              response.setContentType("application/json;charset=UTF-8");
+58
+59                                              response.setStatus(401);
+60                                              response.getWriter().write(
+61                                                      objectMapper.writeValueAsString(
+62                                                              new RsData<Void>(
+63                                                                      "401-1",
+64                                                                      "로그인 후 이용해주세요."
+65                                                              )
+66                                                      )
+67                                              );
+68                                          }
+69                                  )
+70                                  .accessDeniedHandler(
+71                                          (request, response, accessDeniedException) -> {
+72                                              response.setContentType("application/json;charset=UTF-8");
+73
+74                                              response.setStatus(403);
+75                                              response.getWriter().write(
+76                                                      objectMapper.writeValueAsString(
+77                                                              new RsData<Void>(
+78                                                                      "403-1",
+79                                                                      "권한이 없습니다."
+80                                                              )
+81                                                      )
+82                                              );
+```
+
+- **[19]** 123과 같은 방법으로 `ObjectMapper`를 주입받습니다.
+- **[62~65], [77~80]** 이번에는 던져진 예외가 없으므로 `RsData`를 직접 만듭니다. `new RsData<Void>("401-1", "로그인 후 이용해주세요.")`는 `RsData`의 두 인자 생성자로, `data`는 `null`, `statusCode`는 `resultCode` 앞부분(`401`)으로 채워집니다. 서비스·컨트롤러에서 쓰는 결과 객체와 **같은 타입**으로 응답을 만들게 되었습니다.
+- 119강 설명대로 `authenticationEntryPoint`는 인증이 안 된 사람이 인증 필요한 곳에 왔을 때, `accessDeniedHandler`는 인증은 됐지만 권한이 모자랄 때 실행됩니다. 응답 모양은 123과 똑같이 `{"resultCode":"401-1","msg":"로그인 후 이용해주세요.","data":null}` 형태가 됩니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (38개)
