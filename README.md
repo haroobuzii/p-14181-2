@@ -156,6 +156,7 @@
 | `119` | 글 단건조회를 다시 누구나 가능하게 원상복구 (121강) |
 | `120` | Rq.getActor 인증 로직 제거, 필터에서 actor 저장 (122강) |
 | `121` | Rq.getActor가 SecurityContext의 SecurityUser로 회원 복원 (123강) |
+| `122` | Authorization 헤더가 Bearer 형식이 아닐 때 테스트 추가 (125강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -9472,3 +9473,71 @@ SecurityContext에 저장되는 인증 정보에 "관리자인가"가 권한으�
 | `Rq` 스코프 | `@RequestScope` (필수) | 싱글톤 |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (37개)
+
+## 124강: 시큐리티 컨텍스트는 요청마다 따로 있다 (커밋 없음)
+
+123강에서 `Rq`의 `@RequestScope`를 지워도 되는 이유를 설명하는 개념 강의입니다. 강의 노트 내용을 정리합니다.
+
+**`SecurityContext`란?** "지금 이 요청을 보낸 사람이 누구인지"를 담는 공간입니다. 학교 정문에서 신분증을 보여 주면 경비원이 "이 학생은 2학년 3반 김철수"라고 적어 두는 노트에 비유할 수 있습니다. 이 노트는 요청을 처리하는 동안(컨트롤러가 응답을 보내기 전까지) 유지됩니다.
+
+**생명주기**
+
+| 단계 | 무슨 일이 일어나나 | 우리 코드에서는 |
+|---|---|---|
+| 1. 요청이 들어옴 | 아직 누가 보냈는지 모름 | - |
+| 2. 인증 | 신분증(토큰, apiKey 등)을 확인하고 `SecurityContext`에 기록 | `CustomAuthenticationFilter`가 `setAuthentication` |
+| 3. 인가 | 기록된 정보로 이 기능을 써도 되는지 판단 | `SecurityConfig`의 `hasRole`, `authenticated()` |
+| 4. 요청 처리 끝 | `SecurityContext`가 비워지고, 다음 요청은 처음부터 다시 | - |
+
+**왜 이렇게 할까?** 여러 사람이 동시에 요청을 보내도 각 요청의 `SecurityContext`가 따로 관리되므로 정보가 섞이지 않습니다. 그리고 매 요청마다 이 사람이 누구인지 새로 확인합니다.
+
+> 한마디로, `SecurityContext`는 "요청이 들어올 때부터 나갈 때까지, 이 요청의 주인이 누구인지 기억해 주는 임시 메모장"입니다.
+
+그래서 `Rq`가 싱글톤이어도 `rq.getActor()`는 항상 **지금 처리 중인 요청**의 사용자를 돌려줍니다. 요청마다 달라지는 값은 `Rq`의 필드가 아니라 `SecurityContextHolder`에 있기 때문입니다. 122강에서 `@RequestScope`가 필수였던 것과 정확히 반대 상황입니다.
+
+## 125강: 수동으로 만들던 JSON을 잭슨(`ObjectMapper`)으로
+
+지금까지 필터와 시큐리티 설정에서 오류 응답 JSON을 텍스트 블록(`"""..."""`)에 `formatted`로 값을 끼워 넣어 손으로 만들었습니다(112강, 119강). 이 방식은 `msg`에 큰따옴표(`"`)나 줄바꿈이 들어가면 JSON 문법이 깨지고, 필드가 늘어나면 문자열도 직접 고쳐야 합니다.
+
+컨트롤러가 `RsData`를 반환하면 스프링이 알아서 JSON으로 바꿔 주는데, 그 일을 하는 것이 **잭슨(Jackson)의 `ObjectMapper`** 입니다. 필터나 시큐리티 핸들러처럼 컨트롤러 밖에서 직접 응답을 쓰는 곳에서도 이 `ObjectMapper`를 주입받아 쓰면, 컨트롤러 응답과 똑같은 규칙으로 JSON이 만들어집니다.
+
+커밋은 셋으로 나뉩니다. 먼저 바꿀 동작을 지키는 테스트를 추가하고(122), 필터(123)와 시큐리티 설정(124)을 차례로 바꿉니다.
+
+### 커밋 122: Authorization 헤더가 Bearer 형식이 아닐 때 테스트 추가 (125강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/member/member/controller/ApiV1MemberControllerTest.java` | `Authorization: key`처럼 `Bearer`로 시작하지 않는 헤더로 요청하면 401 `401-2`가 오는지 확인하는 `t8` 추가 |
+
+다음 커밋에서 필터의 오류 응답을 만드는 방법을 바꿀 예정이므로, 그 응답을 확인하는 테스트를 먼저 만들어 둡니다. 지금 코드에서도 통과하는 테스트입니다. 바꾼 뒤에도 통과하면 응답이 똑같이 유지된 것입니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 122 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1MemberControllerTest.java`**
+
+```java
+229      @Test
+230      @DisplayName("Authorization 헤더가 Bearer 형식이 아닐 때 오류")
+231      void t8() throws Exception {
+232          ResultActions resultActions = mvc
+233                  .perform(
+234                          get("/api/v1/members/me")
+235                                  .header("Authorization", "key")
+236                  )
+237                  .andDo(print());
+238
+239          resultActions
+240                  .andExpect(status().isUnauthorized())
+241                  .andExpect(jsonPath("$.resultCode").value("401-2"))
+242                  .andExpect(jsonPath("$.msg").value("Authorization 헤더가 Bearer 형식이 아닙니다."));
+243      }
+```
+
+- **[235]** 헤더 값이 `key`뿐입니다. 필터의 `work`는 헤더가 비어 있지 않으면 `Bearer `로 시작하는지 확인하고, 아니면 `ServiceException("401-2", "Authorization 헤더가 Bearer 형식이 아닙니다.")`를 던집니다(108강). 이 예외는 112강부터 필터의 `doFilterInternal`이 잡아서 직접 JSON으로 응답합니다.
+- **[240~242]** 상태 코드 401, `resultCode`, `msg`를 확인합니다. 응답이 필터에서 끝나므로 `handler()` 검사는 없습니다(컨트롤러까지 가지 않음).
+
+**테스트 결과**: `./gradlew test` 전체 통과 (38개)
