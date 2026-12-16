@@ -165,6 +165,7 @@
 | `128` | 액션 메서드에 빠진 Operation 어노테이션 추가 (128강) |
 | `129` | 쓰지 않는 시큐리티 기능(formLogin 등) 명시적으로 끄기 (129강) |
 | `130` | 관리자 회원 다건조회 테스트에 WithUserDetails 적용 (130강) |
+| `131` | UserDetailsService 구현체 등록, 권한 목록을 Member로 이동 (130강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -10047,3 +10048,94 @@ String actorApiKey = actor.getApiKey();
 **테스트 결과**: `./gradlew test` 38개 중 1개 실패
 
 - 실패: `ApiV1AdmMemberControllerTest > 다건조회`
+
+### 커밋 131: `UserDetailsService` 구현체 등록, 권한 목록을 `Member`로 이동 (130강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/security/CustomUserDetailsService.java` | 새 파일. `UserDetailsService`를 구현해 username으로 회원을 찾아 `SecurityUser`로 돌려줌 |
+| `src/main/java/com/back/domain/member/member/entity/Member.java` | 회원의 권한 목록을 돌려주는 `getAuthorities()`와 `getAuthoritiesAsStringList()` 추가 |
+| `src/main/java/com/back/global/security/CustomAuthenticationFilter.java` | 권한 목록을 직접 만들던 코드(118강) 삭제, `member.getAuthorities()` 사용 |
+
+필터와 `CustomUserDetailsService` 두 곳에서 권한 목록이 필요해졌으므로, 그 계산을 `Member`로 옮겨 한 곳에서만 관리합니다. 130에서 실패한 `t1`이 통과합니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 131 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `CustomUserDetailsService.java`**
+
+```java
+11  @Service
+12  @RequiredArgsConstructor
+13  public class CustomUserDetailsService implements UserDetailsService {
+14      private final MemberService memberService;
+15
+16      @Override
+17      public UserDetails loadUserByUsername(String username) throws UsernameNotFoundException {
+18          Member member = memberService.findByUsername(username)
+19                  .orElseThrow(() -> new UsernameNotFoundException("사용자를 찾을 수 없습니다."));
+20
+21          return new SecurityUser(
+22                  member.getId(),
+23                  member.getUsername(),
+24                  member.getNickname(),
+25                  member.getAuthorities()
+26          );
+27      }
+28  }
+```
+
+- **[11]** `@Service`로 빈 등록합니다. 시큐리티는 `UserDetailsService` 타입의 빈을 찾아 `@WithUserDetails`에 씁니다.
+- **[13]** `UserDetailsService`는 메서드 `loadUserByUsername` 하나뿐인 인터페이스입니다. "username을 주면 `UserDetails`를 돌려줘라"가 약속의 전부입니다.
+- **[18~19]** DB에서 회원을 찾고, 없으면 시큐리티가 정한 예외 `UsernameNotFoundException`을 던집니다.
+- **[21~26]** 115강의 `SecurityUser`로 돌려줍니다. 필터가 만드는 것과 같은 타입이므로 `rq.getActor()`(123강)의 `instanceof SecurityUser` 검사를 통과하고, 같은 방식으로 `Member`가 복원됩니다. 테스트에서도 실제 요청과 **똑같은 모양의 사용자**가 `SecurityContext`에 들어갑니다.
+  - **[24]** 필터는 `member.getName()`, 여기는 `member.getNickname()`입니다. `getName()`이 `nickname`을 돌려주므로 값은 같습니다(강의 원본 그대로).
+
+**② `Member.java`**
+
+```java
+52      public boolean isAdmin() {
+53          if ("system".equals(username)) return true;
+54          if ("admin".equals(username)) return true;
+55
+56          return false;
+57      }
+58
+59      public Collection<? extends GrantedAuthority> getAuthorities() {
+60          return getAuthoritiesAsStringList()
+61                  .stream()
+62                  .map(SimpleGrantedAuthority::new)
+63                  .toList();
+64      }
+65
+66      private List<String> getAuthoritiesAsStringList() {
+67          List<String> authorities = new ArrayList<>();
+68
+69          if (isAdmin())
+70              authorities.add("ROLE_ADMIN");
+71
+72          return authorities;
+73      }
+```
+
+- **[66~73]** 권한 이름을 문자열 목록으로 만듭니다. 관리자면 `"ROLE_ADMIN"`이 들어가고, 아니면 빈 목록입니다. 118강에서 필터에 쓴 규칙과 같습니다. 나중에 권한이 늘어나면 여기에 `if`만 추가하면 됩니다.
+- **[59~64]** 그 문자열을 하나씩 `SimpleGrantedAuthority`로 감쌉니다. `SimpleGrantedAuthority::new`는 `s -> new SimpleGrantedAuthority(s)`와 같습니다. 시큐리티는 권한을 `GrantedAuthority` 타입으로 받기 때문입니다(118강).
+
+**③ `CustomAuthenticationFilter.java`**
+
+```java
+120          UserDetails user = new SecurityUser(
+121                  member.getId(),
+122                  member.getUsername(),
+123                  member.getName(),
+124                  member.getAuthorities()
+125          );
+```
+
+- **[124]** 이 위에 있던 `Collection<? extends GrantedAuthority> authorities = member.isAdmin() ? List.of(new SimpleGrantedAuthority("ROLE_ADMIN")) : List.of();` 두 줄을 지우고 `member.getAuthorities()`를 넘깁니다. 동작은 같습니다.
+- 엑세스 토큰으로 만든 `Member`(username만 있고 DB 조회 없음)도 `isAdmin()`이 username으로 판단하므로 권한이 올바르게 나옵니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (38개)
