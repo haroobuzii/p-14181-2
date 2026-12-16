@@ -157,6 +157,7 @@
 | `120` | Rq.getActor 인증 로직 제거, 필터에서 actor 저장 (122강) |
 | `121` | Rq.getActor가 SecurityContext의 SecurityUser로 회원 복원 (123강) |
 | `122` | Authorization 헤더가 Bearer 형식이 아닐 때 테스트 추가 (125강) |
+| `123` | 필터의 오류 응답 JSON을 ObjectMapper로 생성 (125강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -9539,5 +9540,59 @@ SecurityContext에 저장되는 인증 정보에 "관리자인가"가 권한으�
 
 - **[235]** 헤더 값이 `key`뿐입니다. 필터의 `work`는 헤더가 비어 있지 않으면 `Bearer `로 시작하는지 확인하고, 아니면 `ServiceException("401-2", "Authorization 헤더가 Bearer 형식이 아닙니다.")`를 던집니다(108강). 이 예외는 112강부터 필터의 `doFilterInternal`이 잡아서 직접 JSON으로 응답합니다.
 - **[240~242]** 상태 코드 401, `resultCode`, `msg`를 확인합니다. 응답이 필터에서 끝나므로 `handler()` 검사는 없습니다(컨트롤러까지 가지 않음).
+
+**테스트 결과**: `./gradlew test` 전체 통과 (38개)
+
+### 커밋 123: 필터의 오류 응답 JSON을 `ObjectMapper`로 생성 (125강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/security/CustomAuthenticationFilter.java` | `ObjectMapper` 필드 추가(생성자 주입). `ServiceException`을 잡았을 때 텍스트 블록 대신 `objectMapper.writeValueAsString(rsData)`로 JSON 작성 |
+
+#### 코드 상세 설명
+
+> 줄 번호는 123 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `CustomAuthenticationFilter.java`**
+
+```java
+21  import tools.jackson.databind.ObjectMapper;
+...
+28  @Component
+29  @RequiredArgsConstructor
+30  public class CustomAuthenticationFilter extends OncePerRequestFilter {
+31      private final MemberService memberService;
+32      private final Rq rq;
+33      private final ObjectMapper objectMapper;
+34
+35      @Override
+36      protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain) throws ServletException, IOException {
+37          logger.debug("Processing request for " + request.getRequestURI());
+38
+39          try {
+40              work(request, response, filterChain);
+41          } catch (ServiceException e) {
+42              RsData<Void> rsData = e.getRsData();
+43              response.setContentType("application/json;charset=UTF-8");
+44              response.setStatus(rsData.statusCode());
+45              response.getWriter().write(
+46                      objectMapper.writeValueAsString(rsData)
+47              );
+48          }
+49      }
+```
+
+- **[21]** 패키지가 `com.fasterxml.jackson`이 아니라 `tools.jackson`입니다. 스프링부트 4는 잭슨 3을 쓰는데, 잭슨 3부터 패키지 이름이 `tools.jackson`으로 바뀌었습니다. (`@JsonIgnore` 같은 어노테이션은 예전 패키지 `com.fasterxml.jackson.annotation` 그대로입니다. `RsData`가 그렇게 import하고 있습니다.)
+- **[33]** `final` 필드이므로 `@RequiredArgsConstructor`가 만든 생성자로 주입됩니다. 스프링부트가 미리 빈으로 등록해 둔 `ObjectMapper`, 즉 컨트롤러 응답을 JSON으로 바꿀 때 쓰는 것과 같은 객체입니다.
+- **[45~47]** `writeValueAsString(rsData)`는 객체를 JSON 문자열로 바꿉니다. `RsData`는 레코드라서 구성 요소(`resultCode`, `statusCode`, `msg`, `data`)가 JSON 필드가 됩니다.
+  - `statusCode`는 `RsData`에서 `@JsonIgnore`가 붙어 있어 빠집니다(컨트롤러 응답에서 빠지던 것과 같음).
+  - `data`는 `null`이어도 빠지지 않고 `"data":null`로 들어갑니다. 그래서 응답 모양이 조금 달라집니다. 테스트는 `resultCode`와 `msg`만 확인하므로 그대로 통과합니다.
+  - `msg`에 큰따옴표가 있어도 잭슨이 `\"`로 바꿔 주므로 JSON이 깨지지 않습니다.
+
+| 경우 | 요청 | 122까지 응답 본문 | 123부터 응답 본문 |
+|---|---|---|---|
+| Bearer 형식 아님 | `GET /api/v1/members/me`, `Authorization: key` | `{"resultCode": "401-2", "msg": "Authorization 헤더가 Bearer 형식이 아닙니다."}` (줄바꿈·공백 포함) | `{"resultCode":"401-2","msg":"Authorization 헤더가 Bearer 형식이 아닙니다.","data":null}` |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (38개)
