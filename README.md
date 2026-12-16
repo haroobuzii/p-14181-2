@@ -166,6 +166,7 @@
 | `129` | 쓰지 않는 시큐리티 기능(formLogin 등) 명시적으로 끄기 (129강) |
 | `130` | 관리자 회원 다건조회 테스트에 WithUserDetails 적용 (130강) |
 | `131` | UserDetailsService 구현체 등록, 권한 목록을 Member로 이동 (130강) |
+| `132` | 나머지 테스트에도 WithUserDetails 적용 (130강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -10137,5 +10138,50 @@ String actorApiKey = actor.getApiKey();
 
 - **[124]** 이 위에 있던 `Collection<? extends GrantedAuthority> authorities = member.isAdmin() ? List.of(new SimpleGrantedAuthority("ROLE_ADMIN")) : List.of();` 두 줄을 지우고 `member.getAuthorities()`를 넘깁니다. 동작은 같습니다.
 - 엑세스 토큰으로 만든 `Member`(username만 있고 DB 조회 없음)도 `isAdmin()`이 username으로 판단하므로 권한이 올바르게 나옵니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (38개)
+
+### 커밋 132: 나머지 테스트에도 `@WithUserDetails` 적용 (130강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/member/member/controller/ApiV1AdmMemberControllerTest.java` | `t2`, `t3`, `t4`에 `@WithUserDetails("admin")` 또는 `("user1")` 적용 |
+| `src/test/java/com/back/domain/member/member/controller/ApiV1MemberControllerTest.java` | `t3`(내 정보)에 `@WithUserDetails("user1")` 적용 |
+| `src/test/java/com/back/domain/post/post/controller/ApiV1AdmPostControllerTest.java` | `t1`(count)에 `@WithUserDetails("admin")` 적용 |
+| `src/test/java/com/back/domain/post/post/controller/ApiV1PostControllerTest.java` | 글 작성·수정·삭제 관련 8개 테스트에 적용 |
+| `src/test/java/com/back/domain/post/postComment/controller/ApiV1PostCommentControllerTest.java` | 댓글 작성·수정·삭제 관련 5개 테스트에 적용 |
+
+모든 테스트에서 apiKey를 꺼내 헤더에 싣던 코드가 사라져 77줄이 줄었습니다. 다만 apiKey·엑세스 토큰·쿠키로 인증하는 과정 자체를 확인하는 테스트(`ApiV1MemberControllerTest`의 `내 정보, with apiKey Cookie`, `엑세스 토큰이 만료되었거나 유효하지 않다면 apiKey를 통해서 재발급` 등)는 그 과정을 검사하는 것이 목적이므로 그대로 둡니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 132 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1PostControllerTest.java`** (글 수정, 대표 예)
+
+```java
+257      @Test
+258      @DisplayName("글 수정")
+259      @WithUserDetails("user1")
+260      void t2() throws Exception {
+261          int id = 1;
+262
+263          ResultActions resultActions = mvc
+264                  .perform(
+265                          put("/api/v1/posts/" + id)
+266                                  .contentType(MediaType.APPLICATION_JSON)
+267                                  .content("""
+268                                          {
+269                                              "title": "제목 new",
+270                                              "content": "내용 new"
+271                                          }
+272                                          """)
+273                  )
+```
+
+- **[259]** 이전에는 `Post post = postService.findById(id).get(); Member actor = post.getAuthor();`로 **1번 글의 작성자**를 찾아 그 apiKey를 썼습니다. 지금은 `"user1"`을 직접 적었습니다. 1번 글의 작성자가 user1이기 때문입니다(샘플 데이터). 댓글 테스트도 1번 댓글의 작성자인 user1로 바꿨습니다.
+- 권한이 없는 경우를 확인하는 테스트(`t12`, `t13`, 댓글 `t6`, `t7`)는 `@WithUserDetails("user3")`, 관리자 API의 권한 없음 테스트는 `@WithUserDetails("user1")`입니다. **어떤 사용자로 실행하는지가 어노테이션 한 줄로 드러나** 테스트가 읽기 쉬워졌습니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (38개)
