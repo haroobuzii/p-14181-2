@@ -161,6 +161,7 @@
 | `124` | 시큐리티 401·403 응답 JSON을 ObjectMapper로 생성 (125강) |
 | `125` | Ut.json.toString 도입해 어디서든 간편하게 JSON 변환 (126강) |
 | `126` | Ut.json이 AppConfig에 보관한 스프링 ObjectMapper 사용 (127강) |
+| `127` | AppConfig가 Ut.json에 ObjectMapper를 넣어 주는 구조로 변경 (127강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -9799,5 +9800,68 @@ SecurityContext에 저장되는 인증 정보에 "관리자인가"가 권한으�
 
 - **[80]** 직접 만든 `ObjectMapper` 대신 `AppConfig`가 보관한 스프링부트의 것을 씁니다.
 - **[3]** 그 대가로 `standard` 패키지의 `Ut`가 `global.app.AppConfig`를 import하게 되었습니다. 위 표에서 말한 "좋지 않은 구조"가 바로 이 줄입니다. 다음 커밋에서 없앱니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (38개)
+
+### 커밋 127: `AppConfig`가 `Ut.json`에 `ObjectMapper`를 넣어 주는 구조로 변경 (127강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/app/AppConfig.java` | `@PostConstruct` 메서드를 추가해 `Ut.json.objectMapper`에 `ObjectMapper`를 넣음 |
+| `src/main/java/com/back/standard/util/Ut.java` | `AppConfig` import 삭제. `Ut.json`에 `public static ObjectMapper objectMapper` 필드를 두고 그것을 사용 |
+
+#### 코드 상세 설명
+
+> 줄 번호는 127 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Ut.java`**
+
+```java
+ 7  import tools.jackson.databind.ObjectMapper;
+...
+73      public static class json {
+74          public static ObjectMapper objectMapper;
+75
+76          public static String toString(Object object) {
+77              return toString(object, null);
+78          }
+79
+80          public static String toString(Object object, String defaultValue) {
+81              try {
+82                  return objectMapper.writeValueAsString(object);
+```
+
+- **[74]** 값이 비어 있는 `public static` 필드입니다. `Ut`는 이 필드를 **누가 채우는지 모릅니다**. `import`에도 잭슨의 `ObjectMapper`만 있고 우리 프로젝트의 스프링 클래스는 없습니다.
+
+**② `AppConfig.java`**
+
+```java
+ 3  import com.back.standard.util.Ut;
+ 4  import jakarta.annotation.PostConstruct;
+...
+44      @Getter
+45      private static ObjectMapper objectMapper;
+46
+47      @Autowired
+48      public void setObjectMapper(ObjectMapper objectMapper) {
+49          AppConfig.objectMapper = objectMapper;
+50      }
+51
+52      @PostConstruct
+53      public void postConstruct() {
+54          Ut.json.objectMapper = objectMapper;
+55      }
+```
+
+- **[52~55]** `@PostConstruct`는 스프링이 빈을 만들고 **주입(`@Autowired` 세터 호출 포함)을 모두 끝낸 직후에 한 번** 부르는 메서드입니다. 그 시점에는 [48~50]에서 `objectMapper`가 이미 채워져 있으므로, 그것을 `Ut.json.objectMapper`에 넣어 줍니다.
+- **[3]** 이제 import 방향이 `global.app.AppConfig` → `standard.util.Ut`입니다. 스프링을 아는 쪽(`AppConfig`)이 스프링을 모르는 쪽(`Ut`)을 아는 것은 괜찮습니다. 반대가 문제였습니다.
+- [44~50]의 `AppConfig.objectMapper` 필드와 게터는 남아 있습니다. `Ut`는 더 이상 쓰지 않지만 지우지 않았습니다(강의 원본 그대로).
+
+| | 커밋 125 | 커밋 126 | 커밋 127 |
+|---|---|---|---|
+| `Ut.json`의 `ObjectMapper` | `new ObjectMapper()` (설정 반영 안 됨) | `AppConfig.getObjectMapper()` | `AppConfig`가 넣어 준 필드 |
+| `Ut` → `AppConfig` 의존 | 없음 | 있음 (나쁨) | 없음 |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (38개)
