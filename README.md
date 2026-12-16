@@ -159,6 +159,7 @@
 | `122` | Authorization 헤더가 Bearer 형식이 아닐 때 테스트 추가 (125강) |
 | `123` | 필터의 오류 응답 JSON을 ObjectMapper로 생성 (125강) |
 | `124` | 시큐리티 401·403 응답 JSON을 ObjectMapper로 생성 (125강) |
+| `125` | Ut.json.toString 도입해 어디서든 간편하게 JSON 변환 (126강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -9652,5 +9653,80 @@ SecurityContext에 저장되는 인증 정보에 "관리자인가"가 권한으�
 - **[19]** 123과 같은 방법으로 `ObjectMapper`를 주입받습니다.
 - **[62~65], [77~80]** 이번에는 던져진 예외가 없으므로 `RsData`를 직접 만듭니다. `new RsData<Void>("401-1", "로그인 후 이용해주세요.")`는 `RsData`의 두 인자 생성자로, `data`는 `null`, `statusCode`는 `resultCode` 앞부분(`401`)으로 채워집니다. 서비스·컨트롤러에서 쓰는 결과 객체와 **같은 타입**으로 응답을 만들게 되었습니다.
 - 119강 설명대로 `authenticationEntryPoint`는 인증이 안 된 사람이 인증 필요한 곳에 왔을 때, `accessDeniedHandler`는 인증은 됐지만 권한이 모자랄 때 실행됩니다. 응답 모양은 123과 똑같이 `{"resultCode":"401-1","msg":"로그인 후 이용해주세요.","data":null}` 형태가 됩니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (38개)
+
+## 126강: `Ut.json.toString`으로 어디서든 간편하게 JSON 변환
+
+125강처럼 JSON이 필요한 클래스마다 `ObjectMapper`를 주입받으면 필드와 import가 계속 늘어납니다. 또 `writeValueAsString`은 변환에 실패하면 예외를 던질 수 있어서, 쓰는 곳마다 그 처리를 신경 써야 합니다.
+
+그래서 66강에서 JWT 도구를 모아 둔 `Ut` 클래스에 `json` 묶음을 추가합니다. 어디서든 `Ut.json.toString(객체)` 한 줄이면 JSON 문자열이 나옵니다. 필터와 `SecurityConfig`는 다시 `ObjectMapper` 주입 없이 이 함수를 씁니다.
+
+### 커밋 125: `Ut.json.toString` 도입해 어디서든 간편하게 JSON 변환 (126강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/standard/util/Ut.java` | 정적 중첩 클래스 `json` 추가. 안에 `ObjectMapper` 하나를 만들어 두고 `toString(Object)`, `toString(Object, String defaultValue)` 제공 |
+| `src/main/java/com/back/global/security/CustomAuthenticationFilter.java` | `ObjectMapper` 필드 삭제, `Ut.json.toString(rsData)` 사용 |
+| `src/main/java/com/back/global/security/SecurityConfig.java` | `ObjectMapper` 필드 삭제, 401·403 응답에서 `Ut.json.toString(...)` 사용 |
+
+#### 코드 상세 설명
+
+> 줄 번호는 125 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `Ut.java`**
+
+```java
+73      public static class json {
+74          private static final ObjectMapper objectMapper = new ObjectMapper();
+75
+76          public static String toString(Object object) {
+77              return toString(object, null);
+78          }
+79
+80          public static String toString(Object object, String defaultValue) {
+81              try {
+82                  return objectMapper.writeValueAsString(object);
+83              } catch (Exception e) {
+84                  return defaultValue;
+85              }
+86          }
+87      }
+```
+
+- **[73]** `Ut.jwt`(66강)와 같은 방식입니다. `Ut` 안에 `static` 중첩 클래스를 두어 `Ut.json.toString(...)`처럼 **분야별로 묶어** 부릅니다. 클래스 이름이 소문자 `json`인 것도 `jwt`와 맞춘 것입니다.
+- **[74]** `new ObjectMapper()`로 이 클래스 전용 `ObjectMapper`를 직접 만듭니다. `static final`이므로 프로그램 전체에서 하나만 만들어집니다. 이 부분은 127강에서 바뀝니다.
+- **[80~86]** 변환 중 예외가 나면 던지지 않고 `defaultValue`를 돌려줍니다. 71강의 `Ut.jwt.payload`가 잘못된 토큰이면 예외 대신 `null`을 돌려주던 것과 같은 방식입니다. 부르는 쪽은 `try-catch`를 쓸 필요가 없습니다.
+- **[76~78]** 기본값을 주지 않으면 `null`을 기본값으로 씁니다.
+
+**② `CustomAuthenticationFilter.java`**
+
+```java
+41              RsData<Void> rsData = e.getRsData();
+42              response.setContentType("application/json;charset=UTF-8");
+43              response.setStatus(rsData.statusCode());
+44              response.getWriter().write(
+45                      Ut.json.toString(rsData)
+46              );
+```
+
+- **[45]** `objectMapper.writeValueAsString(rsData)` 대신 `Ut.json.toString(rsData)`입니다. `ObjectMapper` 필드(와 import)를 지웠으므로 필터는 `MemberService`, `Rq`만 주입받는 원래 모습으로 돌아갑니다.
+
+**③ `SecurityConfig.java`**
+
+```java
+59                                              response.getWriter().write(
+60                                                      Ut.json.toString(
+61                                                              new RsData<Void>(
+62                                                                      "401-1",
+63                                                                      "로그인 후 이용해주세요."
+64                                                              )
+65                                                      )
+66                                              );
+```
+
+- **[60]** 마찬가지로 `Ut.json.toString`으로 바꿨습니다. 403 쪽(`accessDeniedHandler`)도 똑같이 바뀌었고, `ObjectMapper` 필드는 지웠습니다.
 
 **테스트 결과**: `./gradlew test` 전체 통과 (38개)
