@@ -164,6 +164,7 @@
 | `127` | AppConfig가 Ut.json에 ObjectMapper를 넣어 주는 구조로 변경 (127강) |
 | `128` | 액션 메서드에 빠진 Operation 어노테이션 추가 (128강) |
 | `129` | 쓰지 않는 시큐리티 기능(formLogin 등) 명시적으로 끄기 (129강) |
+| `130` | 관리자 회원 다건조회 테스트에 WithUserDetails 적용 (130강) |
 
 # 1부: API KEY (1강~40강)
 
@@ -9976,3 +9977,73 @@ SecurityContext에 저장되는 인증 정보에 "관리자인가"가 권한으�
 | `sessionManagement` | 서버 세션에 로그인 상태 저장 | 요청마다 필터가 인증 |
 
 **테스트 결과**: `./gradlew test` 전체 통과 (38개)
+
+## 130강: `@WithUserDetails`로 테스트의 인증 보일러플레이트 제거
+
+지금까지 로그인이 필요한 테스트는 모두 이렇게 시작했습니다.
+
+```java
+Member actor = memberService.findByUsername("user1").get();
+String actorApiKey = actor.getApiKey();
+...
+        .header("Authorization", "Bearer " + actorApiKey)
+```
+
+스프링 시큐리티 테스트 라이브러리(96강에서 `spring-boot-starter-security-test`로 추가)의 **`@WithUserDetails("user1")`** 를 테스트 메서드에 붙이면, 그 테스트는 **이미 user1로 인증된 상태**로 실행됩니다. 위의 세 줄이 필요 없어집니다.
+
+이것이 가능한 것은 123강 덕분입니다. `@WithUserDetails`는 요청을 보내기 전에 `SecurityContext`에 인증 정보를 직접 넣어 둡니다. 요청에는 apiKey가 없으므로 우리 필터는 인증을 건너뛰지만(110강, 인증정보가 없으면 그냥 통과), `SecurityContext`에는 이미 사용자가 있어서 `authenticated()`, `hasRole("ADMIN")` 규칙을 통과합니다. 그리고 123강부터 `rq.getActor()`가 `SecurityContextHolder`에서 사용자를 꺼내므로 컨트롤러도 이 사용자를 그대로 씁니다. 122강처럼 필터가 `rq.setActor`를 해 줘야만 했다면 이 방법은 통하지 않았을 것입니다.
+
+그런데 `@WithUserDetails`는 `"user1"`이라는 **username만으로 사용자 정보를 불러와야** 합니다. 그 일을 하는 것이 시큐리티의 **`UserDetailsService`** 입니다.
+
+**`UserDetailsService`가 테스트에서 하는 역할** (강의 노트)
+
+- `@WithUserDetails`를 쓰면 스프링 시큐리티는 `UserDetailsService` 구현체로 지정한 username의 회원 정보를 불러옵니다.
+- 즉 `"user1"`로 인증된 상태를 만들려면 `UserDetailsService`가 `"user1"`에 해당하는 회원 정보를 돌려줘야 합니다.
+- 제대로 구현되어 있지 않으면 인증된 사용자 정보를 넣을 수 없어 테스트가 실패합니다.
+
+**`UserDetailsService`의 원래 역할** (강의 노트, 타임리프 같은 폼 로그인 기준)
+
+- "이 사람이 진짜 우리 회원이 맞는지" 확인해 주는 역할입니다. 사이트 회원 명부를 들고 있는 선생님에 비유할 수 있습니다.
+- 로그인 폼에 아이디를 입력하면 `loadUserByUsername`으로 회원을 찾아 정보(아이디, 비밀번호, 권한 등)를 시큐리티에 알려 줍니다.
+- 시큐리티는 폼으로 입력된 비밀번호와 돌려받은 객체의 비밀번호를 비교해 맞는지 확인합니다.
+- 회원이 없으면 "이런 회원 없어!"라고 알려 로그인을 막습니다.
+- REST API인 우리 프로젝트는 인증을 직접 구현하므로 실제 요청 처리에서는 이 구현체를 쓰지 않습니다. **테스트의 `@WithUserDetails`를 위해** 만듭니다.
+
+커밋은 셋입니다. 테스트 하나에 먼저 적용해 실패를 확인하고(130), `UserDetailsService` 구현체를 등록해 통과시킨 뒤(131), 나머지 테스트에 모두 적용합니다(132).
+
+### 커밋 130: 관리자 회원 다건조회 테스트에 `@WithUserDetails` 적용 (130강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/member/member/controller/ApiV1AdmMemberControllerTest.java` | `t1`(다건조회)에 `@WithUserDetails("admin")`을 붙이고, apiKey를 꺼내 `Authorization` 헤더에 싣던 코드 삭제 |
+
+아직 우리 회원 DB에서 사용자를 불러오는 `UserDetailsService`가 없어서 `t1`이 **실패하는 커밋**입니다(강의 커밋 설명: "UserDetailsService 구현체 없어서 실패"). 실패 메시지는 `Unable to create SecurityContext using @WithUserDetails(... value="admin")`이고, 원인은 `UsernameNotFoundException: user not found`입니다. 우리가 등록한 `UserDetailsService`가 없으니 `admin`을 찾지 못한 것입니다.
+
+#### 코드 상세 설명
+
+> 줄 번호는 130 커밋 시점의 각 파일 기준입니다. 설명 앞의 **[숫자]** 가 그 설명이 가리키는 코드 줄입니다.
+
+**① `ApiV1AdmMemberControllerTest.java`**
+
+```java
+11  import org.springframework.security.test.context.support.WithUserDetails;
+...
+33      @Test
+34      @DisplayName("다건조회")
+35      @WithUserDetails("admin")
+36      void t1() throws Exception {
+37          ResultActions resultActions = mvc
+38                  .perform(
+39                          get("/api/v1/adm/members")
+40                  )
+41                  .andDo(print());
+```
+
+- **[35]** 이 테스트를 `admin`으로 인증된 상태에서 실행하라는 뜻입니다. 테스트 실행 전에 `UserDetailsService.loadUserByUsername("admin")`을 불러 받은 `UserDetails`로 `Authentication`을 만들고 `SecurityContext`에 넣습니다.
+- **[37~41]** `Member actor = memberService.findByUsername("admin").get();`, `String actorApiKey = actor.getApiKey();`, `.header("Authorization", "Bearer " + actorApiKey)` 세 줄이 사라졌습니다. 요청에는 인증 정보가 전혀 없습니다.
+
+**테스트 결과**: `./gradlew test` 38개 중 1개 실패
+
+- 실패: `ApiV1AdmMemberControllerTest > 다건조회`
